@@ -210,6 +210,78 @@ class TestTankVendorMetaFinder(ShotgunTestBase):
             from tank_vendor import nonexistent_module_xyz123  # noqa
 
 
+class TestTankVendorMetaFinderPosition(ShotgunTestBase):
+    """
+    Test where _install_import_hook() puts the finder in sys.meta_path (SG-43592).
+
+    The finder must stay behind any CoreImportHandler. When it was inserted in
+    front of the handler of an older core, the next swapped-in core got the
+    previous core's tank_vendor packages instead of its own.
+    """
+
+    def setUp(self):
+        super().setUp()
+        from tank_vendor import _install_import_hook
+
+        self._install_import_hook = _install_import_hook
+        self._original_meta_path = sys.meta_path[:]
+        self._original_finder = sys._tank_vendor_meta_finder
+        del sys._tank_vendor_meta_finder
+
+    def tearDown(self):
+        sys.meta_path[:] = self._original_meta_path
+        sys._tank_vendor_meta_finder = self._original_finder
+        super().tearDown()
+
+    def _make_handler(self):
+        """
+        Return an object standing in for the CoreImportHandler of any core
+        version: only its class name is checked.
+        """
+        return type("CoreImportHandler", (), {})()
+
+    def test_installed_first_without_core_import_handler(self):
+        """Without a CoreImportHandler, the finder goes first."""
+        sys.meta_path[:] = [
+            f for f in sys.meta_path if type(f).__name__ != "CoreImportHandler"
+        ]
+
+        self._install_import_hook()
+
+        self.assertIs(sys.meta_path[0], sys._tank_vendor_meta_finder)
+
+    def test_installed_after_core_import_handler(self):
+        """With a CoreImportHandler first, the finder goes right after it."""
+        handler = self._make_handler()
+        sys.meta_path.insert(0, handler)
+
+        self._install_import_hook()
+
+        self.assertIs(sys.meta_path[0], handler)
+        self.assertIs(sys.meta_path[1], sys._tank_vendor_meta_finder)
+
+    def test_installed_after_last_core_import_handler(self):
+        """With several CoreImportHandlers, the finder goes after the last one."""
+        handlers = [self._make_handler(), self._make_handler()]
+        sys.meta_path[0:0] = [handlers[0], object(), handlers[1]]
+
+        self._install_import_hook()
+
+        self.assertIs(sys.meta_path[3], sys._tank_vendor_meta_finder)
+
+    def test_installed_once(self):
+        """An already installed finder is neither moved nor duplicated."""
+        self._install_import_hook()
+        finder = sys._tank_vendor_meta_finder
+        sys.meta_path.insert(0, self._make_handler())
+
+        self._install_import_hook()
+
+        self.assertIs(sys._tank_vendor_meta_finder, finder)
+        self.assertEqual(sys.meta_path.count(finder), 1)
+        self.assertIs(sys.meta_path[1], finder)
+
+
 class TestTankVendorPackageLoading(ShotgunTestBase):
     """Test package loading and validation from pkgs.zip."""
 

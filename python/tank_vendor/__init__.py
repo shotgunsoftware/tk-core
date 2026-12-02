@@ -59,7 +59,9 @@ class _TankVendorMetaFinder:
     using find_spec, create_module, and exec_module methods for Python 3.4+.
 
     This finder is installed at the beginning of sys.meta_path, so it's
-    consulted before Python's default import mechanisms.
+    consulted before Python's default import mechanisms, but after any
+    CoreImportHandler, so a swapped-in core resolves tank_vendor.* from its own
+    folder first.
     """
 
     def find_spec(self, fullname, path, target=None):
@@ -241,9 +243,17 @@ def _install_import_hook():
     """
     # Only install once
     if not hasattr(sys, "_tank_vendor_meta_finder"):
-        # Install the meta finder
+        # Install the meta finder after any CoreImportHandler. Otherwise, after
+        # a core swap, it aliases the next core's tank_vendor.* imports to the
+        # packages this core left in sys.modules. Matched by class name: the
+        # handler is owned by the first core loaded in the process, which can
+        # be any tk-core version, so its class is not the one in this core.
+        index = 0
+        for i, finder in enumerate(sys.meta_path):
+            if type(finder).__name__ == "CoreImportHandler":
+                index = i + 1
         sys._tank_vendor_meta_finder = _TankVendorMetaFinder()
-        sys.meta_path.insert(0, sys._tank_vendor_meta_finder)
+        sys.meta_path.insert(index, sys._tank_vendor_meta_finder)
 
 
 def _discover_top_level_packages(zip_path):

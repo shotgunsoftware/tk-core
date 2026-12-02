@@ -10,10 +10,14 @@
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import types
+import unittest
 
+import tank
+from tank.bootstrap import import_handler
 from tank.bootstrap.import_handler import CoreImportHandler
 from tank_test.tank_test_base import (
     ShotgunTestBase,
@@ -239,4 +243,114 @@ class TestImportErrorNotFileNotFoundError(ShotgunTestBase):
             spec,
             "find_spec should return None for non-existent module QtPrintSupport, "
             "not a spec pointing to a missing file",
+        )
+
+
+_REPO_PYTHON = os.path.dirname(os.path.dirname(tank.__file__))
+_PKGS_ZIP = os.path.join(
+    os.path.dirname(_REPO_PYTHON),
+    "requirements",
+    f"{sys.version_info.major}.{sys.version_info.minor}",
+    "pkgs.zip",
+)
+
+# Run in a separate process: core swaps replace tank, sgtk and tank_vendor for
+# the whole interpreter.
+_DOUBLE_SWAP_SCRIPT = """
+import sys
+
+sys.path.insert(0, plugin_core)
+from tank.bootstrap.import_handler import CoreImportHandler
+
+CoreImportHandler.swap_core(site_core)
+assert "shotgun_api3" in sys.modules, "site core did not load its pkgs.zip"
+
+CoreImportHandler.swap_core(project_core)
+import tank_vendor.shotgun_api3
+
+print(tank_vendor.shotgun_api3.__file__)
+"""
+
+
+@unittest.skipUnless(
+    os.path.isfile(_PKGS_ZIP), "Needs this core's pkgs.zip for this Python version"
+)
+class TestDoubleSwapFromOlderPluginCore(ShotgunTestBase):
+    """
+    Reproduce the Flame double bootstrap from SG-43592 with fake cores.
+
+    The plugin core loaded first owns the CoreImportHandler but never loads a
+    pkgs.zip, like the core bundled with Flame 2025 (v0.21.0). It swaps to this
+    core (the site config), then to a project core that vendors shotgun_api3
+    in its own tank_vendor folder, like cores before v0.23.7. The project core
+    must get its own shotgun_api3, not the one from this core's pkgs.zip.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.root = tempfile.mkdtemp(prefix="tk_core_double_swap_")
+
+        self.plugin_core = os.path.join(self.root, "plugin_core")
+        self._write(
+            self.plugin_core, "tank", "__init__.py", "from .log import LogManager\n"
+        )
+        self._write(
+            self.plugin_core,
+            "tank",
+            "log.py",
+            "import logging\n"
+            "\n"
+            "\n"
+            "class LogManager:\n"
+            "    get_logger = staticmethod(logging.getLogger)\n"
+            "\n"
+            "    def uninitialize_base_file_handler(self):\n"
+            "        return None\n",
+        )
+        self._write(self.plugin_core, "tank", "bootstrap", "__init__.py", "")
+        shutil.copy(
+            import_handler.__file__,
+            os.path.join(self.plugin_core, "tank", "bootstrap", "import_handler.py"),
+        )
+
+        self.project_core = os.path.join(self.root, "project_core")
+        self._write(self.project_core, "tank", "__init__.py", "")
+        self._write(self.project_core, "tank_vendor", "__init__.py", "")
+        self._write(self.project_core, "tank_vendor", "shotgun_api3", "__init__.py", "")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+        super().tearDown()
+
+    def _write(self, *parts_and_contents):
+        *parts, contents = parts_and_contents
+        path = os.path.join(*parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(contents)
+
+    def test_project_core_gets_its_own_vendored_package(self):
+        """tank_vendor.shotgun_api3 resolves to the project core's copy."""
+        script = (
+            f"plugin_core = {self.plugin_core!r}\n"
+            f"site_core = {_REPO_PYTHON!r}\n"
+            f"project_core = {self.project_core!r}\n"
+            f"{_DOUBLE_SWAP_SCRIPT}"
+        )
+
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            os.path.realpath(result.stdout.strip()),
+            os.path.realpath(
+                os.path.join(
+                    self.project_core, "tank_vendor", "shotgun_api3", "__init__.py"
+                )
+            ),
         )
