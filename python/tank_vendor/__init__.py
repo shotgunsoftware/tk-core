@@ -51,6 +51,29 @@ import warnings
 import zipfile
 
 
+def _is_vendored_on_disk(package_name):
+    """
+    Check whether the current tank_vendor package ships a package as a plain
+    file or folder rather than through a zip.
+
+    The current tank_vendor is the one in sys.modules, which belongs to the
+    last core swapped in, not necessarily to the core that installed the
+    finder.
+
+    Args:
+        package_name: Top-level package name, e.g. "shotgun_api3".
+
+    Returns:
+        bool: True if found next to tank_vendor/__init__.py.
+    """
+    tank_vendor = sys.modules.get("tank_vendor")
+    for folder in getattr(tank_vendor, "__path__", []):
+        package_path = os.path.join(folder, package_name)
+        if os.path.isdir(package_path) or os.path.isfile(package_path + ".py"):
+            return True
+    return False
+
+
 class _TankVendorMetaFinder:
     """
     Meta path finder that redirects tank_vendor.* imports to real packages.
@@ -59,9 +82,11 @@ class _TankVendorMetaFinder:
     using find_spec, create_module, and exec_module methods for Python 3.4+.
 
     This finder is installed at the beginning of sys.meta_path, so it's
-    consulted before Python's default import mechanisms, but after any
-    CoreImportHandler, so a swapped-in core resolves tank_vendor.* from its own
-    folder first.
+    consulted before Python's default import mechanisms.
+
+    The finder stays in sys.meta_path after a core swap, so it defers packages
+    that the current tank_vendor package ships as plain files or folders, like
+    cores before pkgs.zip vendored shotgun_api3.
     """
 
     def find_spec(self, fullname, path, target=None):
@@ -84,6 +109,11 @@ class _TankVendorMetaFinder:
         if fullname.startswith("tank_vendor."):
             # Extract the real module name
             real_name = fullname[len("tank_vendor.") :]
+
+            # Let the regular import load the current core's own copy instead
+            # of aliasing it to a module left in sys.modules by another core.
+            if _is_vendored_on_disk(real_name.split(".")[0]):
+                return None
 
             # Check if the real module exists or can be imported
             if real_name in sys.modules:
@@ -243,17 +273,9 @@ def _install_import_hook():
     """
     # Only install once
     if not hasattr(sys, "_tank_vendor_meta_finder"):
-        # Install the meta finder after any CoreImportHandler. Otherwise, after
-        # a core swap, it aliases the next core's tank_vendor.* imports to the
-        # packages this core left in sys.modules. Matched by class name: the
-        # handler is owned by the first core loaded in the process, which can
-        # be any tk-core version, so its class is not the one in this core.
-        index = 0
-        for i, finder in enumerate(sys.meta_path):
-            if type(finder).__name__ == "CoreImportHandler":
-                index = i + 1
+        # Install the meta finder
         sys._tank_vendor_meta_finder = _TankVendorMetaFinder()
-        sys.meta_path.insert(index, sys._tank_vendor_meta_finder)
+        sys.meta_path.insert(0, sys._tank_vendor_meta_finder)
 
 
 def _discover_top_level_packages(zip_path):
