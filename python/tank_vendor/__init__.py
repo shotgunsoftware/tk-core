@@ -138,10 +138,14 @@ def _unload_vendor_modules(keep_zips=(), package_names=None):
     zips of the next core, so a core that does not ship a package, like a pip
     installed one, can still import it again.
 
+    Setting SHOTGUN_DISABLE_VENDOR_UNLOAD to "1" turns this off.
+
     Args:
         keep_zips: Normalized paths of vendor zips to keep.
         package_names: Top-level package names to unload, or None for all.
     """
+    if os.environ.get("SHOTGUN_DISABLE_VENDOR_UNLOAD", "0") == "1":
+        return
     for name, module in list(sys.modules.items()):
         # Keep the references a core swap stashes on purpose.
         if name.startswith("core_swap_"):

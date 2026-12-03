@@ -392,13 +392,14 @@ class TestCoreSwapVendoredPackages(ShotgunTestBase):
             zf.writestr("shotgun_api3/__init__.py", "")
         return core, os.path.join(zip_path, "shotgun_api3", "__init__.py")
 
-    def _swap_in_new_process(self, *cores):
+    def _swap_in_new_process(self, *cores, env=None):
         """Return the tank_vendor.shotgun_api3 file the last core gets."""
         script = f"cores = {list(cores)!r}\n{_SWAP_SCRIPT}"
 
         result = subprocess.run(
             [sys.executable, "-I", "-c", script],
             capture_output=True,
+            env=env,
             text=True,
             timeout=120,
         )
@@ -425,6 +426,25 @@ class TestCoreSwapVendoredPackages(ShotgunTestBase):
         )
 
         self.assertEqual(shotgun_api3_file, os.path.realpath(expected))
+
+    def test_zip_core_after_this_core_with_unload_disabled(self):
+        """
+        With SHOTGUN_DISABLE_VENDOR_UNLOAD=1, a pkgs.zip core without this fix
+        reuses this core's shotgun_api3, as before this fix.
+        """
+        project_core, _ = self._make_zip_core("project_core")
+
+        shotgun_api3_file = self._swap_in_new_process(
+            self._make_older_plugin_core(),
+            _REPO_PYTHON,
+            project_core,
+            env=dict(os.environ, SHOTGUN_DISABLE_VENDOR_UNLOAD="1"),
+        )
+
+        self.assertEqual(
+            shotgun_api3_file,
+            os.path.realpath(os.path.join(_PKGS_ZIP, "shotgun_api3", "__init__.py")),
+        )
 
     def test_this_core_after_zip_core(self):
         """This core does not get the shotgun_api3 of a pkgs.zip core before it."""

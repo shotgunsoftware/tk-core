@@ -415,6 +415,15 @@ class TestUnloadVendorModules(ShotgunTestBase):
         self.assertIn("tk_other_core_dep", sys.modules)
         self.assertNotIn("tk_other_core_shipped.lib", sys.modules)
 
+    def test_disabled_by_environment_variable(self):
+        """SHOTGUN_DISABLE_VENDOR_UNLOAD=1 keeps everything loaded."""
+        self._add_module("tk_other_core_dep", self._other_zip, "tk_other_core_dep.py")
+
+        with mock.patch.dict(os.environ, {"SHOTGUN_DISABLE_VENDOR_UNLOAD": "1"}):
+            self._tank_vendor._unload_vendor_modules(self._own_zips)
+
+        self.assertIn("tk_other_core_dep", sys.modules)
+
     def test_finder_unloads_when_tank_vendor_is_imported_again(self):
         """tank_vendor is only imported again after a core swap."""
         with mock.patch.object(
