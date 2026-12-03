@@ -360,10 +360,15 @@ class TestUnloadVendorModules(ShotgunTestBase):
 
     def test_unloads_other_core_packages_only(self):
         """
-        Packages from another core's vendor zip are unloaded and the zip is
-        removed from sys.path. Host packages and stashed modules are kept.
+        Packages from another core's vendor zip are unloaded, but the zip stays
+        in sys.path. Host packages and stashed modules are kept.
         """
         self._add_module("tk_other_core_dep", self._other_zip, "tk_other_core_dep.py")
+        self._add_module(
+            "tank_vendor.tk_other_core_dep",
+            self._other_zip,
+            "tk_other_core_dep.py",
+        )
         self._add_module(
             "core_swap_0_tank_vendor.tk_other_core_dep",
             self._other_zip,
@@ -375,22 +380,40 @@ class TestUnloadVendorModules(ShotgunTestBase):
         self._tank_vendor._unload_vendor_modules(self._own_zips)
 
         self.assertNotIn("tk_other_core_dep", sys.modules)
+        self.assertNotIn("tank_vendor.tk_other_core_dep", sys.modules)
         self.assertIn("core_swap_0_tank_vendor.tk_other_core_dep", sys.modules)
         self.assertIn("tk_host_dep", sys.modules)
-        self.assertNotIn(self._other_zip, sys.path)
+        self.assertIn(self._other_zip, sys.path)
         self.assertIn("shotgun_api3", sys.modules)
 
     def test_keeps_packages_from_kept_zips(self):
         """Packages from the zips to keep stay loaded."""
         self._add_module("tk_other_core_dep", self._other_zip, "tk_other_core_dep.py")
-        sys.path.insert(0, self._other_zip)
 
         self._tank_vendor._unload_vendor_modules(
             self._own_zips | {self._tank_vendor._as_vendor_zip(self._other_zip)}
         )
 
         self.assertIn("tk_other_core_dep", sys.modules)
-        self.assertIn(self._other_zip, sys.path)
+
+    def test_unloads_given_package_names_only(self):
+        """
+        Only the given packages are unloaded, like the ones a loading core ships.
+        """
+        self._add_module("tk_other_core_dep", self._other_zip, "tk_other_core_dep.py")
+        self._add_module(
+            "tk_other_core_shipped.lib",
+            self._other_zip,
+            "tk_other_core_shipped",
+            "lib.py",
+        )
+
+        self._tank_vendor._unload_vendor_modules(
+            self._own_zips, package_names={"tk_other_core_shipped"}
+        )
+
+        self.assertIn("tk_other_core_dep", sys.modules)
+        self.assertNotIn("tk_other_core_shipped.lib", sys.modules)
 
     def test_finder_unloads_when_tank_vendor_is_imported_again(self):
         """tank_vendor is only imported again after a core swap."""

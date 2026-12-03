@@ -82,7 +82,7 @@ def _as_vendor_zip(path):
     requirements/any/*.zip and tank_vendor/vendor_any/*.zip, from any core.
 
     Args:
-        path: A sys.path entry, or a module location inside a zip.
+        path: A zip path, or a module location inside a zip.
 
     Returns:
         str: Normalized zip path, or None if the path is not in a vendor zip.
@@ -124,7 +124,7 @@ def _module_vendor_zip(module):
     return _as_vendor_zip(location)
 
 
-def _unload_vendor_modules(keep_zips=()):
+def _unload_vendor_modules(keep_zips=(), package_names=None):
     """
     Unload packages imported from vendor zips, other than the given ones.
 
@@ -134,23 +134,26 @@ def _unload_vendor_modules(keep_zips=()):
 
     Modules and objects already referencing these packages keep working.
     Packages that were not imported from a vendor zip, like the host
-    application's own, are left alone.
+    application's own, are left alone. The zips stay in sys.path, behind the
+    zips of the next core, so a core that does not ship a package, like a pip
+    installed one, can still import it again.
 
     Args:
         keep_zips: Normalized paths of vendor zips to keep.
+        package_names: Top-level package names to unload, or None for all.
     """
     for name, module in list(sys.modules.items()):
         # Keep the references a core swap stashes on purpose.
         if name.startswith("core_swap_"):
             continue
+        real_name = name
+        if name.startswith("tank_vendor."):
+            real_name = name[len("tank_vendor.") :]
+        if package_names is not None and real_name.split(".")[0] not in package_names:
+            continue
         zip_path = _module_vendor_zip(module)
         if zip_path and zip_path not in keep_zips:
             del sys.modules[name]
-    sys.path[:] = [
-        entry
-        for entry in sys.path
-        if _as_vendor_zip(entry) is None or _as_vendor_zip(entry) in keep_zips
-    ]
 
 
 class _TankVendorMetaFinder:
@@ -599,12 +602,21 @@ if not _shared_dir.is_dir():
 _shared_zips = sorted(_shared_dir.glob("*.zip")) if _shared_dir.is_dir() else []
 
 # Another core loaded earlier in this process, e.g. before a core swap by an
-# older core, may have left its vendor zip packages in sys.modules.
+# older core, may have left its vendor zip packages in sys.modules. Only unload
+# the packages this core ships, so it imports its own copies of them.
+_own_zips = [_pkgs_zip_path] + _shared_zips
+_own_package_names = set()
+for _own_zip in _own_zips:
+    try:
+        _own_package_names |= _discover_top_level_packages(_own_zip)
+    except (zipfile.BadZipFile, OSError):
+        # Missing or unreadable zips are reported by _load_packages_from_zip.
+        pass
 _unload_vendor_modules(
     keep_zips={
-        os.path.normcase(os.path.realpath(str(zip_path)))
-        for zip_path in [_pkgs_zip_path] + _shared_zips
-    }
+        os.path.normcase(os.path.realpath(str(zip_path))) for zip_path in _own_zips
+    },
+    package_names=_own_package_names,
 )
 
 _pkgs_loaded = _load_packages_from_zip(_pkgs_zip_path)

@@ -439,6 +439,26 @@ class TestCoreSwapVendoredPackages(ShotgunTestBase):
             os.path.realpath(os.path.join(_PKGS_ZIP, "shotgun_api3", "__init__.py")),
         )
 
+    def test_pip_core_after_this_core(self):
+        """
+        A pip installed core, which ships no vendor zips and relies on packages
+        already importable, can still import this core's packages.
+        """
+        project_core = self._make_core(
+            "project_core", "from tank_vendor import shotgun_api3\n"
+        )
+        with open(os.path.join(_REPO_PYTHON, "tank_vendor", "__init__.py")) as f:
+            self._write(project_core, "tank_vendor", "__init__.py", f.read())
+
+        shotgun_api3_file = self._swap_in_new_process(
+            self._make_older_plugin_core(), _REPO_PYTHON, project_core
+        )
+
+        self.assertEqual(
+            shotgun_api3_file,
+            os.path.realpath(os.path.join(_PKGS_ZIP, "shotgun_api3", "__init__.py")),
+        )
+
     def test_zip_cores_after_this_plugin_core(self):
         """
         With this core as the plugin core, pkgs.zip cores without this fix get
