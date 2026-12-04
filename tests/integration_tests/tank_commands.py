@@ -151,7 +151,7 @@ class TankCommands(SgtkIntegrationTest):
 
         self.tank_setup_project(
             self.shared_core_location,
-            "tk-config-testing",
+            "tk-config-basic",
             None,
             self.project["id"],
             "tankcommandtest",
@@ -167,7 +167,7 @@ class TankCommands(SgtkIntegrationTest):
 
         self.tank_setup_project(
             self.shared_core_location,
-            "https://github.com/shotgunsoftware/tk-config-testing.git",
+            "https://github.com/shotgunsoftware/tk-config-basic.git",
             None,
             self.project["id"],
             "tankcommandtest",
