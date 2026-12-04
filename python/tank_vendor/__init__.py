@@ -44,14 +44,18 @@ warning.
 Supported Python versions: 3.9+
 """
 
+from __future__ import annotations
+
 import os
 import pathlib
 import sys
+import types
 import warnings
 import zipfile
+from collections.abc import Collection
 
 
-def _is_vendored_on_disk(package_name):
+def _is_vendored_on_disk(package_name: str) -> bool:
     """
     Check whether the current tank_vendor package ships a package as a plain
     file or folder rather than through a zip.
@@ -74,7 +78,7 @@ def _is_vendored_on_disk(package_name):
     return False
 
 
-def _as_vendor_zip(path):
+def _as_vendor_zip(path: object) -> str | None:
     """
     Return the normalized path of a core's vendor zip, or None.
 
@@ -105,7 +109,7 @@ def _as_vendor_zip(path):
     return None
 
 
-def _module_vendor_zip(module):
+def _module_vendor_zip(module: types.ModuleType) -> str | None:
     """
     Return the normalized path of the vendor zip a module was imported from.
 
@@ -124,7 +128,10 @@ def _module_vendor_zip(module):
     return _as_vendor_zip(location)
 
 
-def _unload_vendor_modules(keep_zips=(), package_names=None):
+def _unload_vendor_modules(
+    keep_zips: Collection[str] = (),
+    package_names: Collection[str] | None = None,
+) -> None:
     """
     Unload packages imported from vendor zips, other than the given ones.
 
@@ -134,9 +141,9 @@ def _unload_vendor_modules(keep_zips=(), package_names=None):
 
     Modules and objects already referencing these packages keep working.
     Packages that were not imported from a vendor zip, like the host
-    application's own, are left alone. The zips stay in sys.path, behind the
-    zips of the next core, so a core that does not ship a package, like a pip
-    installed one, can still import it again.
+    application's own, are left alone. The zips stay in sys.path, as before,
+    behind the zips of the next core, so a core that does not ship one of
+    these packages can still import it again.
 
     Setting SHOTGUN_DISABLE_VENDOR_UNLOAD to "1" turns this off.
 
@@ -157,7 +164,7 @@ def _unload_vendor_modules(keep_zips=(), package_names=None):
             continue
         zip_path = _module_vendor_zip(module)
         if zip_path and zip_path not in keep_zips:
-            del sys.modules[name]
+            sys.modules.pop(name, None)
 
 
 class _TankVendorMetaFinder:
@@ -296,7 +303,7 @@ class _TankVendorMetaFinder:
         # Shouldn't get here, but return None to use default creation
         return None
 
-    def unload_vendor_modules(self):
+    def unload_vendor_modules(self) -> None:
         """
         Unload the vendor zip packages of the core being swapped out.
         """
