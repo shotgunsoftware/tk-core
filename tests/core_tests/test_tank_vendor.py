@@ -14,9 +14,11 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
+import tank
 from tank_test.tank_test_base import (
     ShotgunTestBase,
     setUpModule,  # noqa
@@ -208,6 +210,257 @@ class TestTankVendorMetaFinder(ShotgunTestBase):
         # Attempting to import a nonexistent module should raise ImportError
         with self.assertRaises(ImportError):
             from tank_vendor import nonexistent_module_xyz123  # noqa
+
+
+class TestTankVendorMetaFinderAfterCoreSwap(ShotgunTestBase):
+    """
+    Test the finder once a CoreImportHandler is installed (SG-43592).
+
+    Each test reproduces the order an older plugin core leaves behind: its
+    CoreImportHandler is installed first, then this core installs the finder.
+    """
+
+    _PACKAGE = "tk_sg43592_dependency"
+
+    def setUp(self):
+        super().setUp()
+        from tank.bootstrap.import_handler import CoreImportHandler
+        from tank_vendor import _install_import_hook
+
+        self._original_meta_path = sys.meta_path[:]
+        self._original_finder = sys._tank_vendor_meta_finder
+        self._original_sys_path = sys.path[:]
+
+        core_python = os.path.dirname(os.path.dirname(tank.__file__))
+        sys.meta_path.remove(self._original_finder)
+        sys.meta_path.insert(0, CoreImportHandler(core_python))
+        del sys._tank_vendor_meta_finder
+        _install_import_hook()
+
+        # A dependency installed in a regular folder, like a pip install.
+        self._tmp_dir = tempfile.mkdtemp()
+        package_dir = os.path.join(self._tmp_dir, self._PACKAGE)
+        os.makedirs(package_dir)
+        with open(os.path.join(package_dir, "__init__.py"), "w") as f:
+            f.write("")
+        with open(os.path.join(package_dir, "errors.py"), "w") as f:
+            f.write("class DependencyError(Exception):\n    pass\n")
+        sys.path.insert(0, self._tmp_dir)
+
+    def tearDown(self):
+        sys.meta_path[:] = self._original_meta_path
+        sys._tank_vendor_meta_finder = self._original_finder
+        sys.path[:] = self._original_sys_path
+        for name in list(sys.modules):
+            if name.split(".")[0] == self._PACKAGE or name.startswith(
+                f"tank_vendor.{self._PACKAGE}"
+            ):
+                del sys.modules[name]
+        vars(sys.modules["tank_vendor"]).pop(self._PACKAGE, None)
+        shutil.rmtree(self._tmp_dir, ignore_errors=True)
+        super().tearDown()
+
+    def test_dependency_in_folder_is_aliased_once(self):
+        """Submodules of a folder dependency are aliased, not loaded twice."""
+        vendor_errors = importlib.import_module(f"tank_vendor.{self._PACKAGE}.errors")
+        real_errors = importlib.import_module(f"{self._PACKAGE}.errors")
+
+        self.assertIs(vendor_errors, real_errors)
+        self.assertIs(vendor_errors.DependencyError, real_errors.DependencyError)
+
+    def test_defers_package_vendored_on_disk(self):
+        """
+        A package shipped in the current tank_vendor folder is left to the
+        regular import, even when another core left a module with that name.
+        """
+        sys.modules["shotgun_authentication"] = types.ModuleType(
+            "shotgun_authentication"
+        )
+        try:
+            spec = sys._tank_vendor_meta_finder.find_spec(
+                "tank_vendor.shotgun_authentication", None
+            )
+        finally:
+            del sys.modules["shotgun_authentication"]
+
+        self.assertIsNone(spec)
+
+
+class TestUnloadVendorModules(ShotgunTestBase):
+    """
+    Test unloading another core's vendor zip packages on a core swap (SG-43592).
+    """
+
+    def setUp(self):
+        super().setUp()
+        import tank_vendor
+
+        self._tank_vendor = tank_vendor
+        self._original_meta_path = sys.meta_path[:]
+        self._original_finder = sys._tank_vendor_meta_finder
+        self._original_sys_path = sys.path[:]
+        self._added_modules = []
+
+        # The vendor zips of the core under test, which must stay loaded.
+        self._own_zips = {
+            zip_path
+            for zip_path in map(
+                tank_vendor._module_vendor_zip, list(sys.modules.values())
+            )
+            if zip_path
+        }
+
+        self._tmp_dir = tempfile.mkdtemp()
+        self._other_zip = os.path.join(
+            self._tmp_dir, "other_core", "requirements", "3.11", "pkgs.zip"
+        )
+
+    def tearDown(self):
+        sys.meta_path[:] = self._original_meta_path
+        sys._tank_vendor_meta_finder = self._original_finder
+        sys.path[:] = self._original_sys_path
+        for name in self._added_modules:
+            sys.modules.pop(name, None)
+        shutil.rmtree(self._tmp_dir, ignore_errors=True)
+        super().tearDown()
+
+    def _add_module(self, name, *location):
+        module = types.ModuleType(name)
+        module.__file__ = os.path.join(*location)
+        sys.modules[name] = module
+        self._added_modules.append(name)
+        return module
+
+    def test_as_vendor_zip(self):
+        """Only zips in a core's requirements or vendor_any folder are vendor zips."""
+        vendor_any_zip = os.path.join(
+            self._tmp_dir, "tank_vendor", "vendor_any", "shared.zip"
+        )
+        other_zip = os.path.join(self._tmp_dir, "lib", "python311.zip")
+
+        self.assertEqual(
+            self._tank_vendor._as_vendor_zip(self._other_zip),
+            os.path.normcase(os.path.realpath(self._other_zip)),
+        )
+        self.assertEqual(
+            self._tank_vendor._as_vendor_zip(
+                os.path.join(self._other_zip, "yaml", "__init__.py")
+            ),
+            os.path.normcase(os.path.realpath(self._other_zip)),
+        )
+        self.assertEqual(
+            self._tank_vendor._as_vendor_zip(vendor_any_zip),
+            os.path.normcase(os.path.realpath(vendor_any_zip)),
+        )
+        self.assertIsNone(self._tank_vendor._as_vendor_zip(other_zip))
+        self.assertIsNone(
+            self._tank_vendor._as_vendor_zip(os.path.join(self._tmp_dir, "yaml.py"))
+        )
+        self.assertIsNone(self._tank_vendor._as_vendor_zip(None))
+
+    def test_unloads_other_core_packages_only(self):
+        """
+        Packages from another core's vendor zip are unloaded, but the zip stays
+        in sys.path. Host packages and stashed modules are kept.
+        """
+        self._add_module("tk_other_core_dep", self._other_zip, "tk_other_core_dep.py")
+        self._add_module(
+            "tank_vendor.tk_other_core_dep",
+            self._other_zip,
+            "tk_other_core_dep.py",
+        )
+        self._add_module(
+            "core_swap_0_tank_vendor.tk_other_core_dep",
+            self._other_zip,
+            "tk_other_core_dep.py",
+        )
+        self._add_module("tk_host_dep", self._tmp_dir, "tk_host_dep.py")
+        sys.path.insert(0, self._other_zip)
+
+        self._tank_vendor._unload_vendor_modules(self._own_zips)
+
+        self.assertNotIn("tk_other_core_dep", sys.modules)
+        self.assertNotIn("tank_vendor.tk_other_core_dep", sys.modules)
+        self.assertIn("core_swap_0_tank_vendor.tk_other_core_dep", sys.modules)
+        self.assertIn("tk_host_dep", sys.modules)
+        self.assertIn(self._other_zip, sys.path)
+        self.assertIn("shotgun_api3", sys.modules)
+
+    def test_keeps_packages_from_kept_zips(self):
+        """Packages from the zips to keep stay loaded."""
+        self._add_module("tk_other_core_dep", self._other_zip, "tk_other_core_dep.py")
+
+        self._tank_vendor._unload_vendor_modules(
+            self._own_zips | {self._tank_vendor._as_vendor_zip(self._other_zip)}
+        )
+
+        self.assertIn("tk_other_core_dep", sys.modules)
+
+    def test_unloads_given_package_names_only(self):
+        """
+        Only the given packages are unloaded, like the ones a loading core ships.
+        """
+        self._add_module("tk_other_core_dep", self._other_zip, "tk_other_core_dep.py")
+        self._add_module(
+            "tk_other_core_shipped.lib",
+            self._other_zip,
+            "tk_other_core_shipped",
+            "lib.py",
+        )
+
+        self._tank_vendor._unload_vendor_modules(
+            self._own_zips, package_names={"tk_other_core_shipped"}
+        )
+
+        self.assertIn("tk_other_core_dep", sys.modules)
+        self.assertNotIn("tk_other_core_shipped.lib", sys.modules)
+
+    def test_disabled_by_environment_variable(self):
+        """SHOTGUN_DISABLE_VENDOR_UNLOAD=1 keeps everything loaded."""
+        self._add_module("tk_other_core_dep", self._other_zip, "tk_other_core_dep.py")
+
+        with mock.patch.dict(os.environ, {"SHOTGUN_DISABLE_VENDOR_UNLOAD": "1"}):
+            self._tank_vendor._unload_vendor_modules(self._own_zips)
+
+        self.assertIn("tk_other_core_dep", sys.modules)
+
+    def test_finder_unloads_when_tank_vendor_is_imported_again(self):
+        """tank_vendor is only imported again after a core swap."""
+        with mock.patch.object(
+            self._tank_vendor, "_unload_vendor_modules"
+        ) as unload_vendor_modules:
+            spec = sys._tank_vendor_meta_finder.find_spec("tank_vendor", None)
+
+        self.assertIsNone(spec)
+        unload_vendor_modules.assert_called_once_with()
+
+    def test_replaces_finder_from_older_core(self):
+        """
+        A finder installed by an older core, which does not unload vendored
+        packages, is replaced by this core's finder.
+        """
+
+        class OlderFinder:
+            def find_spec(self, fullname, path, target=None):
+                return None
+
+        older_finder = OlderFinder()
+        sys.meta_path.remove(self._original_finder)
+        sys.meta_path.insert(0, older_finder)
+        sys._tank_vendor_meta_finder = older_finder
+
+        self._tank_vendor._install_import_hook()
+
+        self.assertNotIn(older_finder, sys.meta_path)
+        self.assertIs(sys.meta_path[0], sys._tank_vendor_meta_finder)
+        self.assertTrue(hasattr(sys._tank_vendor_meta_finder, "unload_vendor_modules"))
+
+    def test_keeps_finder_that_unloads(self):
+        """A finder that already unloads vendored packages is kept."""
+        self._tank_vendor._install_import_hook()
+
+        self.assertIs(sys._tank_vendor_meta_finder, self._original_finder)
+        self.assertEqual(sys.meta_path, self._original_meta_path)
 
 
 class TestTankVendorPackageLoading(ShotgunTestBase):

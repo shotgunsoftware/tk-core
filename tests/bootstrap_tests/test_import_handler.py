@@ -10,10 +10,15 @@
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import types
+import unittest
+import zipfile
 
+import tank
+from tank.bootstrap import import_handler
 from tank.bootstrap.import_handler import CoreImportHandler
 from tank_test.tank_test_base import (
     ShotgunTestBase,
@@ -240,3 +245,250 @@ class TestImportErrorNotFileNotFoundError(ShotgunTestBase):
             "find_spec should return None for non-existent module QtPrintSupport, "
             "not a spec pointing to a missing file",
         )
+
+
+_REPO_PYTHON = os.path.dirname(os.path.dirname(tank.__file__))
+_PKGS_ZIP = os.path.join(
+    os.path.dirname(_REPO_PYTHON),
+    "requirements",
+    f"{sys.version_info.major}.{sys.version_info.minor}",
+    "pkgs.zip",
+)
+
+# Run in a separate process: core swaps replace tank, sgtk and tank_vendor for
+# the whole interpreter. The first core in `cores` is the plugin core, which
+# loads its own tank_vendor if it has one, then swaps to each following core.
+_SWAP_SCRIPT = """
+import sys
+
+sys.path.insert(0, cores[0])
+from tank.bootstrap.import_handler import CoreImportHandler
+
+try:
+    import tank_vendor
+except ImportError:
+    pass
+
+for core in cores[1:]:
+    CoreImportHandler.swap_core(core)
+
+import tank_vendor.shotgun_api3
+
+print(tank_vendor.shotgun_api3.__file__)
+"""
+
+_LOG_STUB = """
+import logging
+
+
+class LogManager:
+    get_logger = staticmethod(logging.getLogger)
+
+    def uninitialize_base_file_handler(self):
+        return None
+"""
+
+# Loader of cores v0.23.7 to v0.25.x: imports pkgs.zip packages as top-level
+# modules, reusing any module of that name already in sys.modules, and installs
+# a finder unless one is already installed.
+_ZIP_CORE_TANK_VENDOR = """
+import importlib
+import os
+import sys
+
+_zip = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "requirements",
+    "%d.%d" % sys.version_info[:2],
+    "pkgs.zip",
+)
+sys.path.insert(0, _zip)
+shotgun_api3 = importlib.import_module("shotgun_api3")
+sys.modules["tank_vendor.shotgun_api3"] = shotgun_api3
+
+
+class _TankVendorMetaFinder:
+    def find_spec(self, fullname, path, target=None):
+        return None
+
+
+if not hasattr(sys, "_tank_vendor_meta_finder"):
+    sys._tank_vendor_meta_finder = _TankVendorMetaFinder()
+    sys.meta_path.insert(0, sys._tank_vendor_meta_finder)
+"""
+
+
+@unittest.skipUnless(
+    os.path.isfile(_PKGS_ZIP), "Needs this core's pkgs.zip for this Python version"
+)
+class TestCoreSwapVendoredPackages(ShotgunTestBase):
+    """
+    Reproduce the Flame double bootstrap from SG-43592 with fake cores.
+
+    Flame first imports the core bundled with its plugin, then swaps to the
+    site config's core, then to the project config's core. Each core must get
+    its own vendored packages, whatever the other cores' versions.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.root = tempfile.mkdtemp(prefix="tk_core_double_swap_")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+        super().tearDown()
+
+    def _write(self, *parts_and_contents):
+        *parts, contents = parts_and_contents
+        path = os.path.join(*parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(contents)
+
+    def _make_core(self, name, tank_init=""):
+        """Create a core with a tank package that can be swapped from."""
+        core = os.path.join(self.root, name, "python")
+        self._write(core, "tank", "__init__.py", tank_init)
+        self._write(core, "tank", "log.py", _LOG_STUB)
+        return core
+
+    def _make_older_plugin_core(self):
+        """
+        Create a plugin core that never loads a pkgs.zip and whose core swap
+        does not unload vendored packages, like v0.21.0 bundled with Flame 2025.
+        """
+        core = self._make_core("plugin_core", "from .log import LogManager\n")
+        with open(import_handler.__file__) as f:
+            source = f.read()
+        self._write(
+            core,
+            "tank",
+            "bootstrap",
+            "import_handler.py",
+            source.replace("finder.unload_vendor_modules()", "pass"),
+        )
+        self._write(core, "tank", "bootstrap", "__init__.py", "")
+        return core
+
+    def _make_folder_core(self, name):
+        """Create a core that ships shotgun_api3 in its tank_vendor folder."""
+        core = self._make_core(name)
+        self._write(core, "tank_vendor", "__init__.py", "")
+        self._write(core, "tank_vendor", "shotgun_api3", "__init__.py", "")
+        return core, os.path.join(core, "tank_vendor", "shotgun_api3", "__init__.py")
+
+    def _make_zip_core(self, name):
+        """Create a core v0.23.7 to v0.25.x that ships shotgun_api3 in pkgs.zip."""
+        core = self._make_core(name, "import tank_vendor\n")
+        self._write(core, "tank_vendor", "__init__.py", _ZIP_CORE_TANK_VENDOR)
+        zip_path = os.path.join(
+            os.path.dirname(core),
+            "requirements",
+            f"{sys.version_info.major}.{sys.version_info.minor}",
+            "pkgs.zip",
+        )
+        os.makedirs(os.path.dirname(zip_path))
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("shotgun_api3/__init__.py", "")
+        return core, os.path.join(zip_path, "shotgun_api3", "__init__.py")
+
+    def _swap_in_new_process(self, *cores, env=None):
+        """Return the tank_vendor.shotgun_api3 file the last core gets."""
+        script = f"cores = {list(cores)!r}\n{_SWAP_SCRIPT}"
+
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", script],
+            capture_output=True,
+            env=env,
+            text=True,
+            timeout=120,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return os.path.realpath(result.stdout.strip())
+
+    def test_folder_core_after_this_core(self):
+        """A core before pkgs.zip does not get this core's shotgun_api3."""
+        project_core, expected = self._make_folder_core("project_core")
+
+        shotgun_api3_file = self._swap_in_new_process(
+            self._make_older_plugin_core(), _REPO_PYTHON, project_core
+        )
+
+        self.assertEqual(shotgun_api3_file, os.path.realpath(expected))
+
+    def test_zip_core_after_this_core(self):
+        """A pkgs.zip core without this fix does not get this core's shotgun_api3."""
+        project_core, expected = self._make_zip_core("project_core")
+
+        shotgun_api3_file = self._swap_in_new_process(
+            self._make_older_plugin_core(), _REPO_PYTHON, project_core
+        )
+
+        self.assertEqual(shotgun_api3_file, os.path.realpath(expected))
+
+    def test_zip_core_after_this_core_with_unload_disabled(self):
+        """
+        With SHOTGUN_DISABLE_VENDOR_UNLOAD=1, a pkgs.zip core without this fix
+        reuses this core's shotgun_api3, as before this fix.
+        """
+        project_core, _ = self._make_zip_core("project_core")
+
+        shotgun_api3_file = self._swap_in_new_process(
+            self._make_older_plugin_core(),
+            _REPO_PYTHON,
+            project_core,
+            env=dict(os.environ, SHOTGUN_DISABLE_VENDOR_UNLOAD="1"),
+        )
+
+        self.assertEqual(
+            shotgun_api3_file,
+            os.path.realpath(os.path.join(_PKGS_ZIP, "shotgun_api3", "__init__.py")),
+        )
+
+    def test_this_core_after_zip_core(self):
+        """This core does not get the shotgun_api3 of a pkgs.zip core before it."""
+        site_core, _ = self._make_zip_core("site_core")
+
+        shotgun_api3_file = self._swap_in_new_process(
+            self._make_older_plugin_core(), site_core, _REPO_PYTHON
+        )
+
+        self.assertEqual(
+            shotgun_api3_file,
+            os.path.realpath(os.path.join(_PKGS_ZIP, "shotgun_api3", "__init__.py")),
+        )
+
+    def test_pip_core_after_this_core(self):
+        """
+        A pip installed core, which ships no vendor zips and relies on packages
+        already importable, can still import this core's packages.
+        """
+        project_core = self._make_core(
+            "project_core", "from tank_vendor import shotgun_api3\n"
+        )
+        with open(os.path.join(_REPO_PYTHON, "tank_vendor", "__init__.py")) as f:
+            self._write(project_core, "tank_vendor", "__init__.py", f.read())
+
+        shotgun_api3_file = self._swap_in_new_process(
+            self._make_older_plugin_core(), _REPO_PYTHON, project_core
+        )
+
+        self.assertEqual(
+            shotgun_api3_file,
+            os.path.realpath(os.path.join(_PKGS_ZIP, "shotgun_api3", "__init__.py")),
+        )
+
+    def test_zip_cores_after_this_plugin_core(self):
+        """
+        With this core as the plugin core, pkgs.zip cores without this fix get
+        their own shotgun_api3, although the finder is behind CoreImportHandler.
+        """
+        site_core, _ = self._make_zip_core("site_core")
+        project_core, expected = self._make_zip_core("project_core")
+
+        shotgun_api3_file = self._swap_in_new_process(
+            _REPO_PYTHON, site_core, project_core
+        )
+
+        self.assertEqual(shotgun_api3_file, os.path.realpath(expected))
