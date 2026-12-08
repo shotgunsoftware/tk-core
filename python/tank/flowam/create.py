@@ -320,6 +320,7 @@ def create_default_hierarchy(inputs: BaseInputs):
                 )
             ],
             components_action=medm_model.ListAction.ADD,
+            version_mode=medm_model.NamedVersionChangeEnum.UPDATES_LATEST,
         )
 
     return asset_root
@@ -462,6 +463,7 @@ def create_federated_hierarchy(inputs: BaseInputs):
                 )
             ],
             components_action=medm_model.ListAction.ADD,
+            version_mode=medm_model.NamedVersionChangeEnum.UPDATES_LATEST,
         )
 
     return asset_root
