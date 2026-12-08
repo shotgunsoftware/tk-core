@@ -15,6 +15,7 @@ This test makes sure that various tank command operations do not fail.
 import os
 import re
 import shutil
+import subprocess
 import unittest
 
 import sgtk
@@ -149,15 +150,48 @@ class TankCommands(SgtkIntegrationTest):
         """
         self.remove_files(self.pipeline_location)
 
+        # setup_project downloads every bundle the config references, so use a
+        # published config with few, small bundles to keep this test fast.
         self.tank_setup_project(
             self.shared_core_location,
-            "tk-config-testing",
+            "tk-config-flameplugin",
             None,
             self.project["id"],
             "tankcommandtest",
             self.pipeline_location,
             force=True,
         )
+
+    def _create_bare_git_repo(self, source_folder):
+        """
+        Creates a bare git repository with the contents of a folder committed on
+        the master branch.
+
+        :param str source_folder: Folder to commit into the repository.
+
+        :returns: Path to the bare git repository.
+        """
+        work_tree = os.path.join(self.temp_dir, "git_config_work_tree")
+        bare_repo = os.path.join(self.temp_dir, "git_config.git")
+        self.remove_files(work_tree, bare_repo)
+        filesystem.copy_folder(source_folder, work_tree)
+
+        env = dict(
+            os.environ,
+            GIT_AUTHOR_EMAIL="tk-core-tests@example.com",
+            GIT_AUTHOR_NAME="tk-core tests",
+            GIT_COMMITTER_EMAIL="tk-core-tests@example.com",
+            GIT_COMMITTER_NAME="tk-core tests",
+        )
+
+        def _run(*args):
+            subprocess.check_call(args, cwd=work_tree, env=env)
+
+        _run("git", "init", "-q", "-b", "master")
+        _run("git", "add", "-A")
+        _run("git", "commit", "-q", "-m", "Initial commit")
+        _run("git", "clone", "-q", "--bare", work_tree, bare_repo)
+        return bare_repo
 
     def test_03_03_setup_project_from_git(self):
         """
@@ -167,8 +201,8 @@ class TankCommands(SgtkIntegrationTest):
 
         self.tank_setup_project(
             self.shared_core_location,
-            "https://github.com/shotgunsoftware/tk-config-testing.git",
-            None,
+            self._create_bare_git_repo(self.simple_config_location),
+            self.local_storage["code"],
             self.project["id"],
             "tankcommandtest",
             self.pipeline_location,
