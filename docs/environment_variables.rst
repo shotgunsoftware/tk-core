@@ -34,6 +34,15 @@ For an example about using ``SHOTGUN_API_CACERTS`` to fix a certificate issue,
 see the `SSLHandshakeError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed <https://help.autodesk.com/view/SGDEV/ENU/?guid=SGD_qa_troubleshooting_qa_sslhandshakeerror_ssl_certificate_verify_failed_html>`_
 article.
 
+``SHOTGUN_DISABLE_VENDOR_UNLOAD``
+---------------------------------
+When set to ``1``, Toolkit no longer unloads the third-party packages that a core imported from its
+bundled zips when another core is swapped in, for example when a host bootstraps a site configuration
+and then a project configuration in the same process. The next core may then reuse the previous core's
+versions of packages like ``shotgun_api3``.
+
+This is not recommended and should only be used to troubleshoot core swaps.
+
 ``SHOTGUN_HOME``
 ----------------
 Overrides the location where Toolkit stores data, which includes bootstrap data as well as bundle cache, cached thumbnails and other temp files.
