@@ -731,6 +731,7 @@ def publish_new_revision(
     components: list[ComponentSpec] | None = None,
     used_versions: list[str] | None = None,
     components_action: medm_model.ListAction = medm_model.ListAction.REPLACE,
+    version_mode: medm_model.NamedVersionChangeEnum = medm_model.NamedVersionChangeEnum.CREATE_NEW,
 ) -> medm_model.Asset:
     """Publish a new version of an existing asset.
 
@@ -745,6 +746,10 @@ def publish_new_revision(
                           Valid values are:
                             * ListAction.REPLACE (default)
                             * ListAction.ADD
+        version_mode: Should the publish create a new version or update the latest one?
+                      Valid values are:
+                        * NamedVersionChangeEnum.CREATE_NEW (default)
+                        * NamedVersionChangeEnum.UPDATES_LATEST
 
     Returns:
         Updated asset object.
@@ -764,7 +769,7 @@ def publish_new_revision(
         id=asset_id,
         components=medm_components,
         components_action=components_action.value,
-        named_version_change=medm_model.NamedVersionChangeEnum.CREATE_NEW.value,
+        named_version_change=version_mode.value,
         uses=medm_uses,
     )
 
