@@ -209,6 +209,13 @@ class CoreImportHandler(object):
                     # log.debug("Removing sys.modules[%s]" % module_name)
                     del sys.modules[module_name]
 
+        # Packages from the vendor zips of cores v0.23.7 and later are
+        # top-level modules, outside the tracked namespaces. The tank_vendor
+        # finder of a core with unload_vendor_modules() can unload them.
+        finder = getattr(sys, "_tank_vendor_meta_finder", None)
+        if hasattr(finder, "unload_vendor_modules"):
+            finder.unload_vendor_modules()
+
         # reset importer to point at new core for future imports
         self._module_info = {}
         self._core_path = core_path
