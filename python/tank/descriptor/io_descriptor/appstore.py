@@ -732,6 +732,155 @@ class IODescriptorAppStore(IODescriptorDownloadable):
 
         log.debug("No compatible cached version found")
 
+    def _iter_versions_by_pattern(
+        self, version_numbers: typing.List[str], constraint_pattern: str
+    ) -> typing.Iterator[str]:
+        """
+        Yield the versions matching a constraint pattern, best match first.
+
+        :param version_numbers: Version strings to pick from.
+        :param constraint_pattern: Version pattern, e.g. ``v1.x.x``.
+        :returns: Iterator of version strings, from the most to the least
+            appropriate for the pattern.
+        """
+        remaining = list(version_numbers)
+        while remaining:
+            version_str = self._find_latest_tag_by_pattern(
+                remaining, constraint_pattern
+            )
+            if version_str is None:
+                return
+            yield version_str
+            remaining.remove(version_str)
+
+    def _get_version_manifest(self, version_str: str) -> typing.Dict:
+        """
+        Return the ``info.yml`` content of a version, downloading it if needed.
+
+        The App Store records don't contain the requirements of a version, so
+        the only way to know them is to read the version's manifest.
+
+        :param version_str: Version string, e.g. ``v1.2.3``.
+        :returns: Manifest dictionary.
+        :raises: TankDescriptorError, TankMissingManifestError, TankAppStoreError,
+            ShotgunAttachmentDownloadError, IOError or OSError if the version
+            can't be downloaded or its manifest can't be read.
+        """
+        descriptor_dict = {
+            "type": "app_store",
+            "name": self._name,
+            "version": version_str,
+        }
+        if self._label:
+            descriptor_dict["label"] = self._label
+
+        version_desc = IODescriptorAppStore(
+            descriptor_dict, self._sg_connection, self._bundle_type
+        )
+        version_desc.set_cache_roots(self._bundle_cache_root, self._fallback_roots)
+
+        if not version_desc.exists_local():
+            log.debug(f"Downloading {version_str} to check its requirements")
+            version_desc.download_local()
+
+        return version_desc.get_manifest(constants.BUNDLE_METADATA_FILE)
+
+    def _find_latest_compatible_config_record(
+        self,
+        sg_version_records: typing.List[typing.Dict],
+        constraint_pattern: typing.Optional[str],
+    ) -> typing.Dict:
+        """
+        Find the latest version of a configuration compatible with the current
+        Python version.
+
+        Unlike :meth:`_find_compatible_cached_version`, this considers every
+        version available in the App Store, not only the cached ones, so a fresh
+        install with an empty bundle cache is protected too.
+
+        :param sg_version_records: App Store version records matching the label,
+            newest first.
+        :param constraint_pattern: Optional version pattern, e.g. ``v1.x.x``.
+        :returns: The App Store record of the version to use.
+        :raises TankDescriptorError: If no version matches the pattern, or if
+            no version is compatible with the current Python version.
+        """
+        version_numbers = [record["code"] for record in sg_version_records]
+
+        if constraint_pattern:
+            candidates = self._iter_versions_by_pattern(
+                version_numbers, constraint_pattern
+            )
+        else:
+            # The records are sorted by creation date, newest first: this is
+            # what "latest" has always meant for the App Store.
+            candidates = iter(version_numbers)
+
+        current_py_ver = ".".join(str(x) for x in sys.version_info[:3])
+        incompatible_versions = []
+
+        for version_str in candidates:
+            try:
+                manifest = self._get_version_manifest(version_str)
+            except (
+                TankDescriptorError,
+                TankMissingManifestError,
+                TankAppStoreError,
+                ShotgunAttachmentDownloadError,
+                IOError,
+                OSError,
+            ) as e:
+                # Same as before this check existed: use the version, and let
+                # the bootstrap report the download error if it happens again.
+                log.warning(
+                    f"Could not check the requirements of {self._name} {version_str}: "
+                    f"{e}. Using it without checking them."
+                )
+                break
+
+            if self._check_minimum_python_version(manifest):
+                break
+
+            min_py_ver = manifest.get("minimum_python_version")
+            log.warning(
+                f"Skipping {self._name} {version_str}: it requires Python "
+                f"{min_py_ver}, current is {current_py_ver}."
+            )
+            incompatible_versions.append((version_str, min_py_ver))
+        else:
+            if not incompatible_versions:
+                raise TankDescriptorError(
+                    f"'{self.get_system_name()}' does not have a version matching "
+                    f"the pattern '{constraint_pattern}'. "
+                    f"Available versions are: {', '.join(version_numbers)}"
+                )
+
+            latest_version, latest_min_py_ver = incompatible_versions[0]
+            pattern_msg = (
+                f" matching the pattern '{constraint_pattern}'"
+                if constraint_pattern
+                else ""
+            )
+            raise TankDescriptorError(
+                f"Cannot find a version of '{self.get_system_name()}'{pattern_msg} "
+                f"compatible with Python {current_py_ver} in the App Store. "
+                f"The latest version, {latest_version}, requires Python "
+                f"{latest_min_py_ver}. Upgrade to a newer Flow Production "
+                "Tracking Desktop or Python, or use an explicit version of this "
+                "configuration."
+            )
+
+        if incompatible_versions:
+            log.info(
+                f"Using {self._name} {version_str} instead of the latest version "
+                f"{incompatible_versions[0][0]}, which can't run with Python "
+                f"{current_py_ver}."
+            )
+
+        return next(
+            record for record in sg_version_records if record["code"] == version_str
+        )
+
     @LogManager.log_timing
     def get_latest_version(self, constraint_pattern=None):
         """
@@ -747,7 +896,11 @@ class IODescriptorAppStore(IODescriptorDownloadable):
                 - v0.12.x - get the highest v0.12 version
                 - v1.x.x - get the highest v1 version
 
+        For configurations, only versions compatible with the current Python
+        version are considered, see :meth:`_find_latest_compatible_config_record`.
+
         :returns: IODescriptorAppStore object
+        :raises TankDescriptorError: If no suitable version can be found.
         """
         log.debug(
             f"Determining latest version for {self} given constraint pattern {constraint_pattern}"
@@ -789,8 +942,14 @@ class IODescriptorAppStore(IODescriptorDownloadable):
             entity_type = constants.TANK_CORE_VERSION_ENTITY_TYPE
 
         # optimization: if there is no constraint pattern and no label
-        # set, just download the latest record
-        if self._label is None and constraint_pattern is None:
+        # set, just download the latest record. Configurations always need
+        # all records, so an older version can be used when the latest one
+        # can't run with the current Python.
+        if (
+            self._label is None
+            and constraint_pattern is None
+            and self._bundle_type != self.CONFIG
+        ):
             # only download one record
             limit = 1
         else:
@@ -825,8 +984,16 @@ class IODescriptorAppStore(IODescriptorDownloadable):
                 f"Cannot find any versions for {self} in the App store!"
             )
 
+        if self._bundle_type == self.CONFIG:
+            # Configurations bring their own tk-core: only use a version
+            # that can run with the current Python, never the latest blindly.
+            sg_data_for_version = self._find_latest_compatible_config_record(
+                matching_records, constraint_pattern
+            )
+            version_to_use = sg_data_for_version["code"]
+
         # and filter out based on version constraint
-        if constraint_pattern:
+        elif constraint_pattern:
             version_numbers = [x.get("code") for x in matching_records]
             version_to_use = self._find_latest_tag_by_pattern(
                 version_numbers, constraint_pattern
