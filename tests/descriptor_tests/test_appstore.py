@@ -569,6 +569,271 @@ class TestAppStorePythonVersionCompatibility(ShotgunTestBase):
         mock_find_cached.assert_not_called()
 
 
+@mock.patch("sys.version_info", new=(3, 9, 0))
+class TestAppStoreLatestCompatibleConfig(ShotgunTestBase):
+    """
+    SG-45301: when resolving the latest version of a configuration, only use a
+    version compatible with the current Python, searching every App Store
+    version and not only the cached ones.
+    """
+
+    def setUp(self):
+        super().setUp()
+
+        patcher = mock.patch(
+            "tank.descriptor.io_descriptor.appstore.IODescriptorAppStore."
+            "_IODescriptorAppStore__create_sg_app_store_connection",
+            return_value=(self.mockgun, None),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        patcher = mock.patch(
+            "tank_vendor.shotgun_api3.lib.mockgun.Shotgun.find_one",
+            return_value={
+                "type": "CustomNonProjectEntity07",
+                "id": 1234,
+                "sg_system_name": "tk-config-testbasic",
+                "sg_status_list": "prod",
+                "sg_deprecation_message": None,
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        patcher = mock.patch("tank_vendor.shotgun_api3.lib.mockgun.Shotgun.find")
+        self.find_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+
+        # Manifest of each version, by version string. Versions missing from
+        # this dictionary have no requirements.
+        self.manifests = {}
+
+        patcher = mock.patch(
+            "tank.descriptor.io_descriptor.appstore.IODescriptorAppStore."
+            "_get_version_manifest",
+            side_effect=lambda version: self.manifests.get(version, {}),
+        )
+        self._manifest_patcher = patcher
+        self.get_manifest_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _set_app_store_versions(self, *versions):
+        """
+        Mock the App Store version records, newest first.
+        """
+        self.find_mock.return_value = [
+            {
+                "type": "CustomNonProjectEntity08",
+                "id": index,
+                "code": version,
+                "tags": [],
+                "sg_status_list": "prod",
+                "description": "",
+                "sg_detailed_release_notes": "",
+                "sg_documentation": "",
+                "sg_payload": {},
+            }
+            for index, version in enumerate(versions)
+        ]
+
+    def _resolve(self, descriptor_dict=None, constraint_pattern=None):
+        """
+        Resolve the test configuration like the bootstrap resolver does: the
+        latest version is only resolved when the descriptor has no version.
+
+        :returns: Version string of the resolved descriptor.
+        """
+        descriptor_dict = descriptor_dict or {
+            "name": "tk-config-testbasic",
+            "type": "app_store",
+        }
+        desc = create_descriptor(
+            None,
+            Descriptor.CONFIG,
+            descriptor_dict,
+            resolve_latest="version" not in descriptor_dict,
+        )
+        if constraint_pattern:
+            desc = desc.find_latest_version(constraint_pattern)
+        return desc.get_version()
+
+    def test_latest_compatible_is_used(self):
+        """
+        The latest version is used when it is compatible, checking it only.
+        """
+        self._set_app_store_versions("v2.0.0", "v1.0.0")
+        self.manifests["v2.0.0"] = {"minimum_python_version": "3.9"}
+
+        self.assertEqual(self._resolve(), "v2.0.0")
+        self.get_manifest_mock.assert_called_once_with("v2.0.0")
+
+    def test_all_app_store_versions_are_requested(self):
+        """
+        Every App Store version is requested, not only the latest one.
+        """
+        self._set_app_store_versions("v2.0.0")
+
+        self._resolve()
+
+        self.assertEqual(self.find_mock.call_args.kwargs["limit"], 0)
+
+    def test_latest_incompatible_falls_back_to_older_version(self):
+        """
+        The latest compatible version is used when newer ones require a newer
+        Python, even if none of them is cached.
+        """
+        self._set_app_store_versions("v3.0.0", "v2.1.0", "v2.0.0", "v1.0.0")
+        self.manifests["v3.0.0"] = {"minimum_python_version": "3.11"}
+        self.manifests["v2.1.0"] = {"minimum_python_version": "3.10"}
+        self.manifests["v2.0.0"] = {"minimum_python_version": "3.9"}
+
+        self.assertEqual(self._resolve(), "v2.0.0")
+        self.assertEqual(
+            [c.args[0] for c in self.get_manifest_mock.call_args_list],
+            ["v3.0.0", "v2.1.0", "v2.0.0"],
+        )
+
+    def test_no_compatible_version_raises(self):
+        """
+        A clear error is raised when no version is compatible, instead of
+        using an incompatible version.
+        """
+        self._set_app_store_versions("v2.0.0", "v1.0.0")
+        self.manifests["v2.0.0"] = {"minimum_python_version": "3.11"}
+        self.manifests["v1.0.0"] = {"minimum_python_version": "3.10"}
+
+        with self.assertRaisesRegex(
+            sgtk.descriptor.TankDescriptorError,
+            r"compatible with Python 3\.9\.0.*latest version, v2\.0\.0, "
+            r"requires Python 3\.11",
+        ):
+            self._resolve()
+
+    def test_constraint_pattern_uses_latest_compatible_match(self):
+        """
+        With a version pattern, the best compatible version matching the
+        pattern is used.
+        """
+        self._set_app_store_versions("v2.0.0", "v1.2.0", "v1.1.0", "v1.0.0")
+        self.manifests["v1.2.0"] = {"minimum_python_version": "3.10"}
+
+        version = self._resolve(
+            descriptor_dict={
+                "name": "tk-config-testbasic",
+                "version": "v1.0.0",
+                "type": "app_store",
+            },
+            constraint_pattern="v1.x.x",
+        )
+
+        self.assertEqual(version, "v1.1.0")
+        self.assertEqual(
+            [c.args[0] for c in self.get_manifest_mock.call_args_list],
+            ["v1.2.0", "v1.1.0"],
+        )
+
+    def test_constraint_pattern_without_compatible_match_raises(self):
+        """
+        The error names the pattern when no matching version is compatible.
+        """
+        self._set_app_store_versions("v2.0.0", "v1.0.0")
+        self.manifests["v1.0.0"] = {"minimum_python_version": "3.10"}
+
+        with self.assertRaisesRegex(
+            sgtk.descriptor.TankDescriptorError,
+            r"matching the pattern 'v1\.x\.x' compatible with Python",
+        ):
+            self._resolve(
+                descriptor_dict={
+                    "name": "tk-config-testbasic",
+                    "version": "v1.0.0",
+                    "type": "app_store",
+                },
+                constraint_pattern="v1.x.x",
+            )
+
+    def test_constraint_pattern_without_match_raises(self):
+        """
+        No version matching the pattern keeps the existing error.
+        """
+        self._set_app_store_versions("v2.0.0")
+
+        with self.assertRaisesRegex(
+            sgtk.descriptor.TankDescriptorError,
+            r"does not have a version matching the pattern 'v1\.x\.x'",
+        ):
+            self._resolve(
+                descriptor_dict={
+                    "name": "tk-config-testbasic",
+                    "version": "v1.0.0",
+                    "type": "app_store",
+                },
+                constraint_pattern="v1.x.x",
+            )
+
+    def test_unreadable_manifest_uses_version(self):
+        """
+        If the requirements of a version can't be read, the version is used,
+        as before this check existed.
+        """
+        self._set_app_store_versions("v2.0.0", "v1.0.0")
+        self.get_manifest_mock.side_effect = sgtk.descriptor.TankDescriptorError(
+            "download failed"
+        )
+
+        self.assertEqual(self._resolve(), "v2.0.0")
+
+    def test_explicit_version_is_not_filtered(self):
+        """
+        A configuration with an explicit version is used as is.
+        """
+        self._set_app_store_versions("v2.0.0", "v1.0.0")
+        self.manifests["v1.0.0"] = {"minimum_python_version": "3.11"}
+
+        version = self._resolve(
+            descriptor_dict={
+                "name": "tk-config-testbasic",
+                "version": "v1.0.0",
+                "type": "app_store",
+            }
+        )
+
+        self.assertEqual(version, "v1.0.0")
+        self.find_mock.assert_not_called()
+        self.get_manifest_mock.assert_not_called()
+
+    @mock.patch(
+        "tank.descriptor.io_descriptor.appstore.IODescriptorAppStore.get_manifest",
+        return_value={"minimum_python_version": "3.9"},
+    )
+    @mock.patch(
+        "tank.descriptor.io_descriptor.appstore.IODescriptorAppStore.download_local"
+    )
+    @mock.patch(
+        "tank.descriptor.io_descriptor.appstore.IODescriptorAppStore.exists_local",
+        return_value=False,
+    )
+    def test_get_version_manifest_downloads_missing_version(
+        self, exists_mock, download_mock, manifest_mock
+    ):
+        """
+        A version missing from the bundle cache is downloaded to read its
+        manifest.
+        """
+        self._manifest_patcher.stop()
+        desc = create_descriptor(
+            None,
+            Descriptor.CONFIG,
+            {"name": "tk-config-testbasic", "version": "v1.0.0", "type": "app_store"},
+        )
+
+        manifest = desc._io_descriptor._get_version_manifest("v2.0.0")
+
+        self.assertEqual(manifest, {"minimum_python_version": "3.9"})
+        download_mock.assert_called_once_with()
+
+
 class TestAppStoreMetadataCache(ShotgunTestBase):
     """
     SG-46278 / PSIRT-3972: the app store metadata cache must be stored as
