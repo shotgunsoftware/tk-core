@@ -694,6 +694,29 @@ class TestAppStoreLatestCompatibleConfig(ShotgunTestBase):
             ["v3.0.0", "v2.1.0", "v2.0.0"],
         )
 
+    def test_fallback_skips_prereleases(self):
+        """
+        When falling back to an older version, prereleases are skipped even if
+        they were created after the latest compatible release.
+        """
+        self._set_app_store_versions("v1.8.0", "v1.7.9-alpha1", "v1.7.8.1", "v1.7.8")
+        self.manifests["v1.8.0"] = {"minimum_python_version": "3.10"}
+        self.manifests["v1.7.8.1"] = {"minimum_python_version": "3.10"}
+
+        self.assertEqual(self._resolve(), "v1.7.8")
+        self.assertEqual(
+            [c.args[0] for c in self.get_manifest_mock.call_args_list],
+            ["v1.8.0", "v1.7.8.1", "v1.7.8"],
+        )
+
+    def test_latest_prerelease_is_used_when_compatible(self):
+        """
+        The latest record is used even if it is a prerelease, as before.
+        """
+        self._set_app_store_versions("v1.8.0-rc1", "v1.7.9")
+
+        self.assertEqual(self._resolve(), "v1.8.0-rc1")
+
     def test_no_compatible_version_raises(self):
         """
         A clear error is raised when no version is compatible, instead of

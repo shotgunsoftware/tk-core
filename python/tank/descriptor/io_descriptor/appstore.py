@@ -17,6 +17,7 @@ import functools
 import http.client
 import json
 import os
+import re
 import sys
 import typing
 import urllib.parse
@@ -46,6 +47,10 @@ from ..errors import (
 from .downloadable import IODescriptorDownloadable
 
 log = LogManager.get_logger(__name__)
+
+# Release versions: vX.Y.Z, optionally followed by more numbers for forked
+# versions (vX.Y.Z.N). Anything else, e.g. v1.2.3-alpha1, is a prerelease.
+_RELEASE_VERSION_REGEX = re.compile(r"^v\d+\.\d+\.\d+(\.\d+)*$")
 
 
 METADATA_FILE = ".cached_metadata.json"
@@ -798,6 +803,10 @@ class IODescriptorAppStore(IODescriptorDownloadable):
         version available in the App Store, not only the cached ones, so a fresh
         install with an empty bundle cache is protected too.
 
+        When the latest version is not compatible, prereleases (e.g.
+        ``v1.2.3-alpha1``) are skipped: the fallback is the latest compatible
+        release. Version patterns already ignore prereleases.
+
         :param sg_version_records: App Store version records matching the label,
             newest first.
         :param constraint_pattern: Optional version pattern, e.g. ``v1.x.x``.
@@ -813,8 +822,14 @@ class IODescriptorAppStore(IODescriptorDownloadable):
             )
         else:
             # The records are sorted by creation date, newest first: this is
-            # what "latest" has always meant for the App Store.
-            candidates = iter(version_numbers)
+            # what "latest" has always meant for the App Store, so the latest
+            # record is used even if it is a prerelease. When falling back to
+            # an older version, only consider releases.
+            candidates = version_numbers[:1] + [
+                version_str
+                for version_str in version_numbers[1:]
+                if _RELEASE_VERSION_REGEX.match(version_str)
+            ]
 
         current_py_ver = ".".join(str(x) for x in sys.version_info[:3])
         incompatible_versions = []
