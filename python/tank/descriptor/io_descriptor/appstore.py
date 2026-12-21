@@ -748,7 +748,16 @@ class IODescriptorAppStore(IODescriptorDownloadable):
         :returns: Iterator of version strings, from the most to the least
             appropriate for the pattern.
         """
-        remaining = list(version_numbers)
+        # _find_latest_tag_by_pattern() raises when the best candidate has
+        # fewer numbers than the pattern (e.g. v1.3.1 for v1.x.x.x), which
+        # happens once the forked versions above it are removed. Such versions
+        # can never match the pattern, so drop them first.
+        pattern_length = len(constraint_pattern.split("."))
+        remaining = [
+            version_str
+            for version_str in version_numbers
+            if len(version_str.split(".")) >= pattern_length
+        ]
         while remaining:
             version_str = self._find_latest_tag_by_pattern(
                 remaining, constraint_pattern

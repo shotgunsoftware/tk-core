@@ -756,6 +756,29 @@ class TestAppStoreLatestCompatibleConfig(ShotgunTestBase):
             ["v1.2.0", "v1.1.0"],
         )
 
+    def test_fork_pattern_falls_back_past_unforked_versions(self):
+        """
+        With a fork pattern, an unforked version left after removing an
+        incompatible fork does not break the fallback.
+        """
+        self._set_app_store_versions("v1.3.1.1", "v1.3.1", "v1.2.0.1")
+        self.manifests["v1.3.1.1"] = {"minimum_python_version": "3.10"}
+
+        version = self._resolve(
+            descriptor_dict={
+                "name": "tk-config-testbasic",
+                "version": "v1.0.0",
+                "type": "app_store",
+            },
+            constraint_pattern="v1.x.x.x",
+        )
+
+        self.assertEqual(version, "v1.2.0.1")
+        self.assertEqual(
+            [c.args[0] for c in self.get_manifest_mock.call_args_list],
+            ["v1.3.1.1", "v1.2.0.1"],
+        )
+
     def test_constraint_pattern_without_compatible_match_raises(self):
         """
         The error names the pattern when no matching version is compatible.
