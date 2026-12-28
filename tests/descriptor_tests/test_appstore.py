@@ -799,6 +799,29 @@ class TestAppStoreLatestCompatibleConfig(ShotgunTestBase):
                 constraint_pattern="v1.x.x",
             )
 
+    def test_wildcard_pattern_ignores_prereleases_in_fallback(self):
+        """
+        With a pattern such as vx.x.x, a prerelease left after removing an
+        incompatible release does not break the fallback: the clear error is
+        raised.
+        """
+        self._set_app_store_versions("v2.0.0", "v2.0.0-alpha1")
+        self.manifests["v2.0.0"] = {"minimum_python_version": "3.10"}
+
+        with self.assertRaisesRegex(
+            sgtk.descriptor.TankDescriptorError,
+            r"matching the pattern 'vx\.x\.x' compatible with Python",
+        ):
+            self._resolve(
+                descriptor_dict={
+                    "name": "tk-config-testbasic",
+                    "version": "v1.0.0",
+                    "type": "app_store",
+                },
+                constraint_pattern="vx.x.x",
+            )
+        self.get_manifest_mock.assert_called_once_with("v2.0.0")
+
     def test_constraint_pattern_without_match_raises(self):
         """
         No version matching the pattern keeps the existing error.
