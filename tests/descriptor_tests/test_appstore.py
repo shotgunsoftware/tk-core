@@ -902,6 +902,38 @@ class TestAppStoreLatestCompatibleConfig(ShotgunTestBase):
         self.assertEqual(manifest, {"minimum_python_version": "3.9"})
         download_mock.assert_called_once_with()
 
+    @mock.patch(
+        "tank.descriptor.io_descriptor.appstore.IODescriptorAppStore.get_manifest",
+        return_value={},
+    )
+    @mock.patch(
+        "tank.descriptor.io_descriptor.appstore.IODescriptorAppStore.exists_local",
+        autospec=True,
+        return_value=True,
+    )
+    def test_get_version_manifest_keeps_label(self, exists_mock, manifest_mock):
+        """
+        The version whose manifest is read keeps the label of the descriptor
+        being resolved.
+        """
+        self._manifest_patcher.stop()
+        desc = create_descriptor(
+            None,
+            Descriptor.CONFIG,
+            {
+                "name": "tk-config-testbasic",
+                "version": "v1.0.0",
+                "label": "v2024",
+                "type": "app_store",
+            },
+        )
+
+        desc._io_descriptor._get_version_manifest("v2.0.0")
+
+        (version_desc,) = exists_mock.call_args.args
+        self.assertEqual(version_desc.get_version(), "v2.0.0")
+        self.assertEqual(version_desc._label, "v2024")
+
 
 class TestAppStoreMetadataCache(ShotgunTestBase):
     """
