@@ -310,13 +310,14 @@ class ShotgunSamlUser(ShotgunWebUser):
             return False
 
 
-def serialize_user(user, use_json=False):
+def serialize_user(user: ShotgunUser, use_json: bool = True) -> str:
     """
     Serializes a user. Meant to be consumed by deserialize.
 
     :param user: User object that needs to be serialized.
-    :param use_json: If ``True``, a ``json`` representation will be generated.
-        A pickled representation will be generated otherwise.
+    :param use_json: If ``True``, the default, a ``json`` representation is generated.
+        The pickled representation, generated when ``False``, is deprecated and support
+        for it is planned to be removed in June 2027.
 
     :returns: The payload representing the user.
     """
@@ -328,7 +329,8 @@ def deserialize_user(payload):
     Converts a payload produced by serialize into any of the ShotgunUser
     derived instance.
 
-    :param payload: Pickled dictionary of values
+    :param payload: JSON string created by :func:`serialize_user`. Pickled payloads are
+        still read but deprecated.
 
     :returns: A ShotgunUser derived instance.
     """

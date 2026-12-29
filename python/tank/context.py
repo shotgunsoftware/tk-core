@@ -40,6 +40,17 @@ FLOW_FEDERATED_PROJECT = "sg_flow_federated_project"
 # A session only deals with one site and one project. Only a successful query is stored.
 _flowam_fields_cache = {}
 
+_PICKLE_READ_DEPRECATION_MESSAGE = (
+    "Reading a pickled Toolkit context is deprecated and support will be removed in "
+    "a Toolkit core release planned for June 2027. It was most likely written by an "
+    "older Toolkit component or by custom code that passes use_json=False to "
+    "Context.serialize(). Serialize contexts as JSON, the default, instead."
+)
+_PICKLE_WRITE_DEPRECATION_MESSAGE = (
+    "Context.serialize(use_json=False) is deprecated: pickled contexts will not be "
+    "readable by Toolkit core releases from June 2027. Use use_json=True, the default."
+)
+
 
 class Context(object):
     """
@@ -786,7 +797,9 @@ class Context(object):
     ################################################################################################
     # serialization
 
-    def serialize(self, with_user_credentials=True, use_json=False):
+    def serialize(
+        self, with_user_credentials: bool = True, use_json: bool = True
+    ) -> str:
         """
         Serializes the context into a string.
 
@@ -805,8 +818,9 @@ class Context(object):
         :param with_user_credentials: If ``True``, the currently authenticated user's credentials, as
             returned by :meth:`sgtk.get_authenticated_user`, will also be serialized with the context.
 
-        :param use_json: If ``True``, the context will be stored in the JSON representation
-            instead of using the pickled representation.
+        :param use_json: If ``True``, the default, the context is stored in the JSON
+            representation. The pickled representation, generated when ``False``, is
+            deprecated and support for it is planned to be removed in June 2027.
 
         .. note:: For example, credentials should be omitted (``with_user_credentials=False``) when
             serializing the context from a user's current session to send it to a render farm. By doing
@@ -817,6 +831,9 @@ class Context(object):
         """
         # Avoids cyclic imports
         from .api import get_authenticated_user
+
+        if not use_json:
+            log.warning(_PICKLE_WRITE_DEPRECATION_MESSAGE)
 
         data = self.to_dict()
         data["_pc_path"] = self.tank.pipeline_configuration.get_path()
@@ -858,6 +875,7 @@ class Context(object):
                 data = json.loads(context_str)
             else:
                 data = pickle.loads(context_str)
+                log.warning(_PICKLE_READ_DEPRECATION_MESSAGE)
         except Exception as e:
             raise TankContextDeserializationError(str(e))
 

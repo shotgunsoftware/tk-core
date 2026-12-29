@@ -104,7 +104,7 @@ class Configuration(object):
         python_core_path = pipelineconfig_utils.get_core_python_path_for_config(path)
 
         # Get the user before the core swapping and serialize it.
-        serialized_user = serialize_user(sg_user)
+        serialized_user = serialize_user(sg_user, use_json=True)
 
         # Caching support for the Web authentication flow.
         support_web_login = get_shotgun_authenticator_support_web_login()
