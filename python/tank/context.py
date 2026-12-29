@@ -873,8 +873,9 @@ class Context(object):
 
         try:
             # If the serialized payload starts with a {, we have a
-            # JSON-encoded string.
-            if context_str[0] in ("{", b"{"):
+            # JSON-encoded string. Slice rather than index, so a bytes payload
+            # is compared as bytes instead of as an integer.
+            if context_str[:1] in ("{", b"{"):
                 data = json.loads(context_str)
             else:
                 data = pickle.loads(context_str)

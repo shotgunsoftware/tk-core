@@ -152,6 +152,17 @@ class UserTests(ShotgunTestBase):
         # Serializing must not modify the original user.
         self.assertEqual(su.impl.get_session_metadata(), valid_web_session_metadata)
 
+    def test_deserialize_json_bytes(self):
+        """
+        A JSON payload carried as bytes is read as JSON, without a deprecation
+        warning.
+        """
+        su = self._create_script_user()
+        with mock.patch.object(user_impl.logger, "warning") as warning:
+            su_2 = user.deserialize_user(user.serialize_user(su).encode("utf-8"))
+        self.assertEqual(su.impl.get_key(), su_2.impl.get_key())
+        warning.assert_not_called()
+
     def test_pickle_serialization_is_deprecated(self):
         """
         Pickled users can still be written and read, but log a deprecation

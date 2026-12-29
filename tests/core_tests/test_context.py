@@ -1346,6 +1346,21 @@ class TestSerialize(TestContext):
         # The context itself is left untouched.
         self.assertEqual(ctx.project["name"], b"project_name")
 
+    def test_deserialize_json_bytes(self):
+        """
+        A JSON payload carried as bytes is read as JSON, without a deprecation
+        warning.
+        """
+        tank.set_authenticated_user(self._auth_user)
+        ctx = context.Context(**self.kws)
+        with mock.patch.object(context.log, "warning") as context_warning:
+            with mock.patch.object(user_impl.logger, "warning") as user_warning:
+                restored = context.deserialize(ctx.serialize().encode("utf-8"))
+
+        self._assert_equal_contexts(ctx, restored)
+        context_warning.assert_not_called()
+        user_warning.assert_not_called()
+
     def test_serialize_with_user_using_json(self):
         """
         Make sure the user is serialized and restored using json.

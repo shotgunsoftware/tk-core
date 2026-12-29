@@ -617,7 +617,9 @@ def deserialize_user(payload):
     :returns: A ShotgunUser derived instance.
     """
     # If the serialized payload starts with a {, we have a JSON-encoded string.
-    if payload[0] in ("{", b"{"):
+    # Slice rather than index, so a bytes payload is compared as bytes instead
+    # of as an integer.
+    if payload[:1] in ("{", b"{"):
         user_dict = json.loads(payload)
     else:
         # Unpickle the dictionary
