@@ -1332,6 +1332,20 @@ class TestSerialize(TestContext):
         context_warning.assert_not_called()
         user_warning.assert_not_called()
 
+    def test_serialize_bytes_values_as_json(self):
+        """
+        Entity names given as bytes are serialized as JSON strings, the way a
+        pickle round trip converted them.
+        """
+        project = {"type": "Project", "id": self.project["id"], "name": b"project_name"}
+        ctx = context.Context(tk=self.tk, project=project)
+
+        restored = context.deserialize(ctx.serialize(with_user_credentials=False))
+
+        self.assertEqual(restored.project["name"], "project_name")
+        # The context itself is left untouched.
+        self.assertEqual(ctx.project["name"], b"project_name")
+
     def test_serialize_with_user_using_json(self):
         """
         Make sure the user is serialized and restored using json.

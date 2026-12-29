@@ -30,6 +30,7 @@ from .log import LogManager
 from .path_cache import PathCache
 from .template import TemplatePath
 from .util import login, pickle, shotgun, shotgun_entity
+from .util.unicode import ensure_contains_str
 
 log = LogManager.get_logger(__name__)
 
@@ -849,7 +850,9 @@ class Context(object):
                 )
 
         if use_json:
-            return json.dumps(data)
+            # JSON can't encode bytes, which callers can provide, e.g. as entity
+            # names. Convert them, as unpickling a context always did.
+            return json.dumps(ensure_contains_str(data))
         else:
             return pickle.dumps(data)
 
