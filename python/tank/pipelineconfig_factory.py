@@ -816,6 +816,13 @@ def _load_lookup_cache() -> dict:
 
     try:
         with open(cache_file, "r", encoding="utf-8") as fh:
+            if hasattr(os, "geteuid"):
+                # The cache folder may be group-writable, so another user could
+                # have replaced the file. Only trust a file which we own and
+                # which nobody else can modify. See SG-47298.
+                stats = os.fstat(fh.fileno())
+                if stats.st_uid != os.geteuid() or stats.st_mode & 0o022:
+                    raise ValueError("lookup cache can be modified by other users")
             cache_data = json.load(fh)
         if not isinstance(cache_data, dict):
             # Callers expect a dict keyed by cache key. Valid JSON that is not

@@ -18,7 +18,7 @@ import os
 import tank
 from sgtk.util import pickle
 from tank import context
-from tank.authentication import ShotgunAuthenticator
+from tank.authentication import ShotgunAuthenticator, user_impl
 from tank.errors import TankContextDeserializationError, TankError
 from tank.template import TemplatePath
 from tank.templatekey import IntegerKey, StringKey
@@ -1284,11 +1284,14 @@ class TestSerialize(TestContext):
 
     def test_serialize_with_user(self):
         """
-        Make sure the user is serialized and restored using pickle.
+        Make sure the user is serialized and restored using pickle, which is
+        deprecated.
         """
         tank.set_authenticated_user(self._auth_user)
         ctx = context.Context(**self.kws)
-        ctx_str = tank.Context.serialize(ctx, use_json=False)
+        with self.assertLogs(context.log, level="WARNING") as logs:
+            ctx_str = tank.Context.serialize(ctx, use_json=False)
+        self.assertIn(context._PICKLE_WRITE_DEPRECATION_MESSAGE, "".join(logs.output))
 
         # Everything should have been serialized using the pickle module.
         # If an exception is raised, then it wasn't.
@@ -1302,8 +1305,61 @@ class TestSerialize(TestContext):
         tank.set_authenticated_user(None)
 
         # Unserializing should restore the user.
-        tank.Context.deserialize(ctx_str)
+        with self.assertLogs(context.log, level="WARNING") as logs:
+            tank.Context.deserialize(ctx_str)
         self._assert_same_user(tank.get_authenticated_user(), self._auth_user)
+        output = "".join(logs.output)
+        self.assertIn(context._PICKLE_READ_DEPRECATION_MESSAGE, output)
+        # The payload holds credentials and must never be logged.
+        self.assertNotIn(self._auth_user.impl.get_key(), output)
+        self.assertNotIn(ctx_str, output)
+
+    def test_serialize_uses_json_by_default(self):
+        """
+        Serializing and deserializing with the defaults uses JSON and logs no
+        deprecation warning.
+        """
+        tank.set_authenticated_user(self._auth_user)
+        ctx = context.Context(**self.kws)
+        with mock.patch.object(context.log, "warning") as context_warning:
+            with mock.patch.object(user_impl.logger, "warning") as user_warning:
+                ctx_str = ctx.serialize()
+                restored = context.deserialize(ctx_str)
+
+        self.assertTrue(ctx_str.startswith("{"))
+        self.assertTrue(json.loads(ctx_str)["_current_user"].startswith("{"))
+        self._assert_equal_contexts(ctx, restored)
+        context_warning.assert_not_called()
+        user_warning.assert_not_called()
+
+    def test_serialize_bytes_values_as_json(self):
+        """
+        Entity names given as bytes are serialized as JSON strings, the way a
+        pickle round trip converted them.
+        """
+        project = {"type": "Project", "id": self.project["id"], "name": b"project_name"}
+        ctx = context.Context(tk=self.tk, project=project)
+
+        restored = context.deserialize(ctx.serialize(with_user_credentials=False))
+
+        self.assertEqual(restored.project["name"], "project_name")
+        # The context itself is left untouched.
+        self.assertEqual(ctx.project["name"], b"project_name")
+
+    def test_deserialize_json_bytes(self):
+        """
+        A JSON payload carried as bytes is read as JSON, without a deprecation
+        warning.
+        """
+        tank.set_authenticated_user(self._auth_user)
+        ctx = context.Context(**self.kws)
+        with mock.patch.object(context.log, "warning") as context_warning:
+            with mock.patch.object(user_impl.logger, "warning") as user_warning:
+                restored = context.deserialize(ctx.serialize().encode("utf-8"))
+
+        self._assert_equal_contexts(ctx, restored)
+        context_warning.assert_not_called()
+        user_warning.assert_not_called()
 
     def test_serialize_with_user_using_json(self):
         """
@@ -1605,7 +1661,7 @@ class TestContextFlowDraftId(TankTestBase):
             flow_draft_id="draft-abc",
         )
 
-        restored = context.deserialize(ctx.serialize())
+        restored = context.deserialize(ctx.serialize(use_json=False))
 
         self.assertEqual(restored.flow_draft_id, "draft-abc")
 

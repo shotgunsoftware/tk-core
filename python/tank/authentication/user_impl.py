@@ -26,6 +26,7 @@ from tank_vendor.shotgun_api3 import AuthenticationFault, ProtocolError, Shotgun
 
 from .. import LogManager
 from ..util import pickle
+from ..util.unicode import ensure_contains_str
 from . import session_cache
 from .errors import IncompleteCredentials, UnresolvableHumanUser, UnresolvableScriptUser
 from .shotgun_wrapper import ShotgunWrapper
@@ -34,6 +35,18 @@ from .shotgun_wrapper import ShotgunWrapper
 _shotgun_instance_factory = ShotgunWrapper
 
 logger = LogManager.get_logger(__name__)
+
+_PICKLE_READ_DEPRECATION_MESSAGE = (
+    "Reading a pickled Toolkit user is deprecated and support will be removed in a "
+    "Toolkit core release planned for June 2027. It was most likely written by an "
+    "older Toolkit component or by custom code that passes use_json=False to "
+    "serialize_user() or Context.serialize(). Serialize users as JSON, the default, "
+    "instead."
+)
+_PICKLE_WRITE_DEPRECATION_MESSAGE = (
+    "serialize_user(use_json=False) is deprecated: pickled users will not be readable "
+    "by Toolkit core releases from June 2027. Use use_json=True, the default."
+)
 
 
 class ShotgunUserImpl(object):
@@ -571,22 +584,25 @@ __factories = {
 }
 
 
-def serialize_user(user, use_json=False):
+def serialize_user(user: ShotgunUserImpl, use_json: bool = True) -> str:
     """
     Serializes a user. Meant to be consumed by deserialize.
 
     :param user: User object that needs to be serialized.
-    :param use_json: If ``True``, a ``json`` representation will be generated.
-        A pickled representation will be generated otherwise.
+    :param use_json: If ``True``, the default, a ``json`` representation is generated.
+        The pickled representation, generated when ``False``, is deprecated and support
+        for it is planned to be removed in June 2027.
 
     :returns: The payload representing the user.
     """
-    # Pickle the dictionary and inject the user type in the payload so we know
-    # how to unpickle the user.
+    # Inject the user type in the payload so we know how to deserialize the user.
     user_data = {"type": user.__class__.__name__, "data": user.to_dict()}
     if use_json:
-        return json.dumps(user_data)
+        # JSON can't encode bytes, which callers can provide, e.g. as session
+        # metadata. Convert them, as unpickling a user always did.
+        return json.dumps(ensure_contains_str(user_data))
     else:
+        logger.warning(_PICKLE_WRITE_DEPRECATION_MESSAGE)
         return pickle.dumps(user_data)
 
 
@@ -595,16 +611,20 @@ def deserialize_user(payload):
     Converts a payload produced by serialize into any of the ShotgunUser
     derived instance.
 
-    :params payload: Pickled dictionary of values
+    :params payload: JSON string created by :func:`serialize_user`. Pickled payloads are
+        still read but deprecated.
 
     :returns: A ShotgunUser derived instance.
     """
     # If the serialized payload starts with a {, we have a JSON-encoded string.
-    if payload[0] in ("{", b"{"):
+    # Slice rather than index, so a bytes payload is compared as bytes instead
+    # of as an integer.
+    if payload[:1] in ("{", b"{"):
         user_dict = json.loads(payload)
     else:
         # Unpickle the dictionary
         user_dict = pickle.loads(payload)
+        logger.warning(_PICKLE_READ_DEPRECATION_MESSAGE)
 
     # Find which user type we have
     factory = __factories.get(user_dict.get("type"))

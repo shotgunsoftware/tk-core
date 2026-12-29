@@ -126,6 +126,62 @@ class UserTests(ShotgunTestBase):
             custom_user = user.ShotgunUser(CustomUser(login=login))
             self.assertEqual(custom_user.login, login)
 
+    def test_serialize_uses_json_by_default(self):
+        """
+        Serializing and deserializing with the defaults uses JSON and logs no
+        deprecation warning.
+        """
+        su = self._create_script_user()
+        with mock.patch.object(user_impl.logger, "warning") as warning:
+            for module_user, module in ((su, user), (su.impl, user_impl)):
+                payload = module.serialize_user(module_user)
+                self.assertTrue(payload.startswith("{"))
+                module.deserialize_user(payload)
+        warning.assert_not_called()
+
+    def test_serialize_bytes_values_as_json(self):
+        """
+        Bytes values, which JSON can't encode, are restored as strings.
+        """
+        su = self._create_test_web_user()
+        su_2 = user.deserialize_user(user.serialize_user(su))
+        self.assertIsInstance(su_2, user.ShotgunWebUser)
+        self.assertEqual(
+            su_2.impl.get_session_metadata(), valid_web_session_metadata.decode()
+        )
+        # Serializing must not modify the original user.
+        self.assertEqual(su.impl.get_session_metadata(), valid_web_session_metadata)
+
+    def test_deserialize_json_bytes(self):
+        """
+        A JSON payload carried as bytes is read as JSON, without a deprecation
+        warning.
+        """
+        su = self._create_script_user()
+        with mock.patch.object(user_impl.logger, "warning") as warning:
+            su_2 = user.deserialize_user(user.serialize_user(su).encode("utf-8"))
+        self.assertEqual(su.impl.get_key(), su_2.impl.get_key())
+        warning.assert_not_called()
+
+    def test_pickle_serialization_is_deprecated(self):
+        """
+        Pickled users can still be written and read, but log a deprecation
+        warning which does not include the credentials.
+        """
+        su = self._create_script_user()
+        with self.assertLogs(user_impl.logger, level="WARNING") as logs:
+            payload = user.serialize_user(su, use_json=False)
+        self.assertFalse(payload.startswith("{"))
+        self.assertIn(user_impl._PICKLE_WRITE_DEPRECATION_MESSAGE, "".join(logs.output))
+
+        with self.assertLogs(user_impl.logger, level="WARNING") as logs:
+            su_2 = user.deserialize_user(payload)
+        self.assertEqual(su.impl.get_key(), su_2.impl.get_key())
+        output = "".join(logs.output)
+        self.assertIn(user_impl._PICKLE_READ_DEPRECATION_MESSAGE, output)
+        self.assertNotIn(su.impl.get_key(), output)
+        self.assertNotIn(payload, output)
+
     def test_serialize_deserialize(self):
         """
         Makes sure serialization and deserialization works for users

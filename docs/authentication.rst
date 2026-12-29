@@ -37,7 +37,8 @@ authentication can be summarized as follows:
   present the user with a password prompt.
 - :class:`ShotgunUser` objects can be serialized via the :meth:`serialize_user` and :meth:`deserialize_user` methods
   and can be passed between multiple sessions, say for example when a DCC is launched or when a job
-  is sent to the render farm.
+  is sent to the render farm. Users are serialized as JSON. Pickled payloads are deprecated and support for reading
+  them is planned to be removed in June 2027.
 - Toolkit core does not have a built-in notion of the current user so this needs to be explicitly set via the
   :meth:`sgtk.set_authenticated_user` method. If you are using the Bootstrap process to start up Toolkit, you
   pass a :class:`ShotgunUser` directly to the :class:`~sgtk.bootstrap.ToolkitManager` constructor.

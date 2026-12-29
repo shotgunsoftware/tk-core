@@ -12,6 +12,7 @@ import json
 import os
 import stat
 import sys
+from unittest import skipIf
 
 import sgtk
 import tank
@@ -623,6 +624,37 @@ class TestLookupCache(ShotgunTestBase):
                 sgtk.pipelineconfig_factory._load_lookup_cache()["k"],
                 {"ok": True},
             )
+
+    @skipIf(is_windows(), "POSIX file ownership and permissions")
+    def test_cache_writable_by_others_is_ignored(self):
+        """
+        SG-47298: a cache file which the group or other users can modify must be
+        treated as a cache miss.
+        """
+        sgtk.pipelineconfig_factory._add_to_lookup_cache("k", {"v": 1})
+        cache_file = sgtk.pipelineconfig_factory._get_cache_location()
+
+        for mode in (0o620, 0o602, 0o666):
+            os.chmod(cache_file, mode)
+            self.assertEqual(sgtk.pipelineconfig_factory._load_lookup_cache(), {})
+
+        os.chmod(cache_file, 0o600)
+        self.assertEqual(
+            sgtk.pipelineconfig_factory._load_lookup_cache()["k"], {"v": 1}
+        )
+
+    @skipIf(is_windows(), "POSIX file ownership and permissions")
+    def test_cache_owned_by_another_user_is_ignored(self):
+        """
+        SG-47298: a cache file owned by another user must be treated as a cache
+        miss.
+        """
+        sgtk.pipelineconfig_factory._add_to_lookup_cache("k", {"v": 1})
+
+        with mock.patch(
+            "tank.pipelineconfig_factory.os.geteuid", return_value=os.geteuid() + 1
+        ):
+            self.assertEqual(sgtk.pipelineconfig_factory._load_lookup_cache(), {})
 
     def test_add_to_lookup_cache_handles_write_failure(self):
         """

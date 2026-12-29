@@ -48,6 +48,8 @@ making sure that each API instance has an associated authenticated user:
 .. note::
     The :class:`Context` serializes the authentication state, so if you are passing a context
     from one process or application to the next, you don't need to utilize the methods above.
+    Contexts are serialized as JSON. Pickled payloads are deprecated and support for reading
+    them is planned to be removed in June 2027.
 
 Pipeline Configuration Utilities
 ================================
