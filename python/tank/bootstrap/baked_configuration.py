@@ -8,12 +8,12 @@
 # agreement to the Shotgun Pipeline Toolkit Source Code License. All rights
 # not expressly granted therein are reserved by Shotgun Software Inc.
 
+import json
 import os
 
 from .. import LogManager, constants, pipelineconfig_utils
 from ..errors import TankFileDoesNotExistError
 from ..util import ShotgunPath
-from ..util.pickle import store_env_var_pickled
 from .configuration import Configuration
 from .configuration_writer import ConfigurationWriter
 
@@ -118,8 +118,8 @@ class BakedConfiguration(Configuration):
         }
 
         log.debug("Setting External config data: %s" % pipeline_config)
-        store_env_var_pickled(
-            constants.ENV_VAR_EXTERNAL_PIPELINE_CONFIG_DATA, pipeline_config
+        os.environ[constants.ENV_VAR_EXTERNAL_PIPELINE_CONFIG_DATA] = json.dumps(
+            pipeline_config
         )
 
         path = self._path.current_os

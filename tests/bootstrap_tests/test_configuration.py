@@ -16,6 +16,7 @@ import sgtk
 import tank_vendor
 from sgtk.authentication import ShotgunAuthenticator, ShotgunSamlUser
 from sgtk.authentication.user_impl import SessionUser
+from sgtk.bootstrap.baked_configuration import BakedConfiguration
 from sgtk.bootstrap.cached_configuration import CachedConfiguration
 from sgtk.bootstrap.configuration import Configuration
 from tank_test.tank_test_base import (
@@ -456,6 +457,71 @@ class TestBakedConfiguration(TestConfigurationBase):
             exec(compile(pf.read(), bootstrap_script, "exec"), global_namespace)
         self.assertNotEqual(sgtk.platform.current_engine(), None)
         sgtk.platform.current_engine().destroy()
+
+
+class TestExternalConfigData(TankTestBase):
+    """
+    Tests the hand-off of baked configuration data from bootstrap to core
+    through an environment variable.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.setup_fixtures()
+        self._env_var = sgtk.constants.ENV_VAR_EXTERNAL_PIPELINE_CONFIG_DATA
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _create_pipeline_configuration(self):
+        return sgtk.pipelineconfig.PipelineConfiguration(self.pipeline_config_root)
+
+    def test_baked_configuration_data_is_applied(self):
+        """
+        The data written by a baked configuration is read by the core, which
+        then removes the environment variable.
+        """
+        config = BakedConfiguration(
+            sgtk.util.ShotgunPath.from_current_os_path(self.pipeline_config_root),
+            self.mockgun,
+            project_id=1234,
+            plugin_id="basic.test",
+            pipeline_config_id=5678,
+            bundle_cache_fallback_paths=["/some/bundle_cache"],
+            descriptor=None,
+        )
+        # Only the environment variable is of interest, don't start Toolkit.
+        with mock.patch.object(config, "_swap_core_if_needed"):
+            with mock.patch.object(config, "_tank_from_path"):
+                config.get_tk_instance(sgtk.get_authenticated_user())
+
+        self.assertIn(self._env_var, os.environ)
+        pipeline_configuration = self._create_pipeline_configuration()
+
+        self.assertEqual(pipeline_configuration.get_project_id(), 1234)
+        self.assertEqual(pipeline_configuration.get_shotgun_id(), 5678)
+        self.assertEqual(
+            pipeline_configuration._bundle_cache_fallback_paths,
+            ["/some/bundle_cache"],
+        )
+        self.assertNotIn(self._env_var, os.environ)
+
+    def test_invalid_data_is_ignored(self):
+        """
+        Values which are not a JSON object, such as a pickle written by an older
+        bootstrap, are ignored with a warning.
+        """
+        expected_id = self._create_pipeline_configuration().get_project_id()
+        legacy_pickle = sgtk.util.pickle.dumps({"project_id": 1234})
+
+        for value in (legacy_pickle, '["project_id"]', "null", "42"):
+            os.environ[self._env_var] = value
+            with mock.patch.object(sgtk.pipelineconfig.log, "warning") as warning:
+                pipeline_configuration = self._create_pipeline_configuration()
+
+            warning.assert_called_once()
+            self.assertEqual(pipeline_configuration.get_project_id(), expected_id)
+            self.assertNotIn(self._env_var, os.environ)
 
 
 class TestCachedConfiguration(ShotgunTestBase):

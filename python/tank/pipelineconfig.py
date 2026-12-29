@@ -24,7 +24,6 @@ from .descriptor import Descriptor, create_descriptor, descriptor_uri_to_dict
 from .errors import TankError, TankUnreadableFileError
 from .platform.environment import InstalledEnvironment, WritableEnvironment
 from .util import ShotgunPath, StorageRoots, shotgun, yaml_cache
-from .util.pickle import retrieve_env_var_pickled
 from .util.version import is_version_older
 
 log = LogManager.get_logger(__name__)
@@ -238,9 +237,11 @@ class PipelineConfiguration(object):
         #
         if constants.ENV_VAR_EXTERNAL_PIPELINE_CONFIG_DATA in os.environ:
             try:
-                external_data = retrieve_env_var_pickled(
-                    constants.ENV_VAR_EXTERNAL_PIPELINE_CONFIG_DATA
+                external_data = json.loads(
+                    os.environ[constants.ENV_VAR_EXTERNAL_PIPELINE_CONFIG_DATA]
                 )
+                if not isinstance(external_data, dict):
+                    raise ValueError("the data is not a JSON object")
             except Exception as e:
                 log.warning("Could not load external config data from: %s" % e)
                 external_data = {}

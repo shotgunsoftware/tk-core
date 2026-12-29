@@ -8,7 +8,6 @@
 # agreement to the Shotgun Pipeline Toolkit Source Code License. All rights
 # not expressly granted therein are reserved by Shotgun Software Inc.
 
-import os
 import pickle
 
 from .. import LogManager
@@ -99,44 +98,3 @@ def load(fh):
     :rtype: object
     """
     return ensure_contains_str(pickle.load(fh, **LOAD_KWARGS))
-
-
-def store_env_var_pickled(key, data):
-    """
-    Stores the provided data under the environment variable specified.
-
-    .. note::
-        This method is part of Toolkit's internal API.
-
-    In Python 3 pickle.dumps() returns a binary object that can't be decoded to
-    a string for storage in an environment variable.  To work around this, we
-    encode the pickled data to base64, compress the result, and store that.
-
-    :param key: The name of the environment variable to store the data in.
-    :param data: The object to pickle and store.
-    """
-    pickled_data = dumps(data)
-    if isinstance(pickled_data, bytes):
-        pickled_data = pickled_data.decode("utf-8")
-    os.environ[key] = pickled_data
-
-
-def retrieve_env_var_pickled(key):
-    """
-    Retrieves and unpacks the pickled data stored in the environment variable
-    specified.
-
-    .. note::
-        This method is part of Toolkit's internal API.
-
-    In Python 3 pickle.dumps() returns a binary object that can't be decoded to
-    a string for storage in an environment variable.  To work around this, we
-    encode the pickled data to base64, compress the result, and store that.
-
-    :param key: The name of the environment variable to retrieve data from.
-    :returns: The original object that was stored.
-    """
-    if isinstance(key, str):
-        envvar_contents = key.encode("utf-8")
-
-    return loads(envvar_contents)
